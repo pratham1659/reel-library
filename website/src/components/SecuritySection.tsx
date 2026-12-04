@@ -15,8 +15,8 @@ import {
 
 export const SecuritySection: React.FC = () => {
   const [copied, setCopied] = useState(false)
-  const sha256Hash = '5fb3cb20efa1d2b2101a19cc90a3bd3c536a9020c77645b8814dfcc67c6caf6f'
-  const verifyCommand = `sha256sum ReelLibrary-release-v1.2.6.apk`
+  const sha256Hash = 'ff67c0531a8420de868a16afa131a91eb418042148cb3047cf73028cbf99f672'
+  const verifyCommand = `sha256sum ReelLibrary-release-v1.2.7.apk`
 
   const handleCopy = () => {
     navigator.clipboard.writeText(sha256Hash)
@@ -34,9 +34,9 @@ export const SecuritySection: React.FC = () => {
     },
     {
       icon: ShieldCheck,
-      title: 'Zero-Installer Heuristics',
-      description: 'High-risk permissions like REQUEST_INSTALL_PACKAGES and QUERY_ALL_PACKAGES are completely eliminated to prevent Play Protect false alarms.',
-      badge: 'Play Protect Clean',
+      title: 'Strictly Scoped Permissions',
+      description: 'Zero background tracking or broad device permissions (no QUERY_ALL_PACKAGES or accessibility services). REQUEST_INSTALL_PACKAGES is scoped strictly to user-initiated GitHub updates.',
+      badge: 'Scoped Updates',
       badgeColor: 'text-pink-400 bg-pink-500/10 border-pink-500/20'
     },
     {
@@ -130,7 +130,7 @@ export const SecuritySection: React.FC = () => {
                 Cryptographic Integrity Verification
               </h3>
               <span className="text-[10px] font-mono px-2 py-0.5 rounded bg-pink-500/10 text-pink-300 border border-pink-500/20 ml-auto">
-                v1.2.6
+                v1.2.7
               </span>
             </div>
             <p className="text-xs text-neutral-400 mb-4 leading-relaxed">
@@ -167,7 +167,7 @@ export const SecuritySection: React.FC = () => {
           <div className="mt-4 pt-3 border-t border-white/[0.05] flex items-center justify-between text-[11px] text-neutral-500">
             <span>Also published in <code className="text-pink-400/90 font-mono">SHA256SUMS.txt</code> on GitHub</span>
             <a 
-              href="https://github.com/pratham1659/reel-library/releases/tag/v1.2.6" 
+              href="https://github.com/pratham1659/reel-library/releases/tag/v1.2.7" 
               target="_blank" 
               rel="noopener noreferrer" 
               className="text-pink-400 hover:text-pink-300 inline-flex items-center gap-1 hover:underline"

@@ -188,9 +188,18 @@ object UpdateManager {
     }
 
     /**
+     * Checks whether the app is allowed to request package installations on Android 8.0+.
+     */
+    fun canRequestPackageInstalls(context: Context): Boolean {
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            context.packageManager.canRequestPackageInstalls()
+        } else {
+            true
+        }
+    }
+
+    /**
      * Opens the GitHub release download or releases page directly in the user's browser.
-     * This eliminates any high-heuristic installer permissions (e.g. REQUEST_INSTALL_PACKAGES),
-     * preventing Google Play Protect false-positive flags on sideloaded builds.
      */
     fun openReleasePage(context: Context, releaseUrl: String? = null) {
         val targetUrl = releaseUrl ?: "https://github.com/$GITHUB_OWNER/$GITHUB_REPO/releases/latest"
@@ -201,13 +210,29 @@ object UpdateManager {
     }
 
     /**
-     * Attempts to open the downloaded APK file via FileProvider, falling back cleanly
-     * to the GitHub Releases web page if direct package launching is restricted.
+     * Requests 'Install unknown apps' permission if needed, or launches the system package
+     * installer for the downloaded APK via FileProvider.
      */
     fun installApk(context: Context, apkFile: File, fallbackUrl: String? = null): Boolean {
         if (!apkFile.exists() || apkFile.length() == 0L) {
             openReleasePage(context, fallbackUrl)
             return false
+        }
+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && !canRequestPackageInstalls(context)) {
+            return try {
+                val manageIntent = Intent(
+                    Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                    Uri.parse("package:${context.packageName}")
+                ).apply {
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                }
+                context.startActivity(manageIntent)
+                false
+            } catch (_: Exception) {
+                openReleasePage(context, fallbackUrl)
+                false
+            }
         }
 
         return try {
@@ -221,7 +246,6 @@ object UpdateManager {
                 setDataAndType(apkUri, "application/vnd.android.package-archive")
                 addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
                 addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP)
                 putExtra(Intent.EXTRA_NOT_UNKNOWN_SOURCE, true)
             }
 

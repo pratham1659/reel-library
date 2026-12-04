@@ -14,11 +14,11 @@ export const faqList: FaqItem[] = [
   },
   {
     question: "How do I verify the SHA-256 checksum of the downloaded APK?",
-    answer: "Run `sha256sum ReelLibrary-release-v1.2.6.apk` in your terminal. Compare the output to our official published hash: 5fb3cb20efa1d2b2101a19cc90a3bd3c536a9020c77645b8814dfcc67c6caf6f. Every GitHub Release also includes an attached SHA256SUMS.txt file for automated verification (`sha256sum -c SHA256SUMS.txt`)."
+    answer: "Run `sha256sum ReelLibrary-release-v1.2.7.apk` in your terminal. Compare the output to our official published hash: ff67c0531a8420de868a16afa131a91eb418042148cb3047cf73028cbf99f672. Every GitHub Release also includes an attached SHA256SUMS.txt file for automated verification (`sha256sum -c SHA256SUMS.txt`)."
   },
   {
     question: "What Android permissions does Reel Library declare, and why?",
-    answer: "Reel Library requests strictly scoped permissions: INTERNET (for audio extraction and direct BYOK AI provider calls), ACCESS_NETWORK_STATE (to monitor Wi-Fi connectivity for the Auto-Hybrid dispatcher), and POST_NOTIFICATIONS (to alert you when background transcription finishes). High-risk permissions like REQUEST_INSTALL_PACKAGES, QUERY_ALL_PACKAGES, SYSTEM_ALERT_WINDOW, and BIND_ACCESSIBILITY_SERVICE are completely removed."
+    answer: "Reel Library requests strictly scoped permissions: INTERNET (for audio extraction and direct BYOK AI provider calls), ACCESS_NETWORK_STATE (to monitor Wi-Fi connectivity for the Auto-Hybrid dispatcher), POST_NOTIFICATIONS (to alert you when background transcription finishes), and REQUEST_INSTALL_PACKAGES (strictly for user-initiated in-app APK updates from official GitHub Releases). Broad permissions like QUERY_ALL_PACKAGES, SYSTEM_ALERT_WINDOW, and BIND_ACCESSIBILITY_SERVICE are completely absent."
   },
   {
     question: "Where is my data stored and how can I export it?",
@@ -34,7 +34,7 @@ export const faqList: FaqItem[] = [
   },
   {
     question: "How do in-app software updates work?",
-    answer: "Reel Library checks the official GitHub Releases API once daily for new updates. When a new version is available, a non-intrusive notification lets you view the release notes and safely redirects you to GitHub Releases in your default browser to download the verified APK without needing dangerous package installer permissions."
+    answer: "Reel Library checks the official GitHub Releases API once daily for new updates. When you confirm and download a release inside the app, tapping 'Install Now' verifies the 'Install unknown apps' permission (routing to Settings if needed and auto-resuming once enabled) and launches Android's system package installer directly."
   },
   {
     question: "Which cloud AI models are supported under BYOK?",
