@@ -10,7 +10,7 @@ plugins {
 
 android {
     namespace = "com.reel_library.app"
-    compileSdk = 35
+    compileSdk = 37
 
     defaultConfig {
         applicationId = "com.reel_library.app"
@@ -125,7 +125,10 @@ android {
     }
 
     testOptions {
-        unitTests.isReturnDefaultValues = true
+        unitTests {
+            isReturnDefaultValues = true
+            isIncludeAndroidResources = true
+        }
     }
 
 
@@ -196,8 +199,8 @@ dependencies {
     // MediaPipe GenAI for On-Device LLM Inference (0.10.24+ for 16 KB ELF page alignment)
     implementation("com.google.mediapipe:tasks-genai:0.10.35")
 
-    // Google Sign-In & Google Play Services Auth for Google Drive Personal Cloud
-    implementation("com.google.android.gms:play-services-auth:22.0.0")
+    // Google Sign-In & Google Play Services Auth for Google Drive Personal Cloud (21.x retains GoogleSignInClient)
+    implementation("com.google.android.gms:play-services-auth:21.3.0")
 
     // Unit Testing
     testImplementation(libs.junit)
