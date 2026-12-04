@@ -50,6 +50,7 @@ data class ReelEntity(
     val errorMessage: String? = null,
     val transcriptNote: String? = null,
     val userNotes: String? = null,
+    val isContentOverride: Boolean? = null,
     val createdAt: Long = System.currentTimeMillis()
 )
 
@@ -73,5 +74,6 @@ data class ReelSummary(
     val title: String,
     val one_line_summary: String,
     val actionable_takeaways: List<String>,
-    val tags: List<String>
+    val tags: List<String>,
+    val is_content_only: Boolean = false
 )

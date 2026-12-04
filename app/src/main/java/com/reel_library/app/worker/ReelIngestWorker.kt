@@ -9,6 +9,8 @@ import androidx.work.CoroutineWorker
 import androidx.work.WorkerParameters
 import com.reel_library.app.data.local.AppDatabase
 import com.reel_library.app.data.model.IngestionStatus
+import com.reel_library.app.data.model.ReelCategory
+import com.reel_library.app.data.model.ReelClassifier
 import com.reel_library.app.data.repository.PreferencesRepository
 import com.reel_library.app.engine.DualEngineDispatcher
 import com.reel_library.app.engine.GroqWhisperEngine
@@ -95,7 +97,7 @@ class ReelIngestWorker(
                         title = fallbackTitle,
                         oneLineSummary = "No caption or extractable audio was found to generate an AI summary.",
                         takeawaysJson = "[]",
-                        tagsJson = "[]",
+                        tagsJson = Json.encodeToString(listOf("Content")),
                         engineUsed = "Metadata Only",
                         status = IngestionStatus.COMPLETED,
                         errorMessage = null
@@ -140,9 +142,9 @@ class ReelIngestWorker(
                         }
                     }
                 }
-                val finalTags = rawTags.take(8).toList()
+                val baseTags = rawTags.take(8).toList()
 
-                val updated = existing.copy(
+                val candidate = existing.copy(
                     creatorHandle = cleanHandle ?: existing.creatorHandle,
                     caption = cleanCaption ?: existing.caption,
                     audioPath = metadata.audioFile?.absolutePath,
@@ -152,12 +154,18 @@ class ReelIngestWorker(
                     title = summary.title,
                     oneLineSummary = summary.one_line_summary,
                     takeawaysJson = Json.encodeToString(summary.actionable_takeaways),
-                    tagsJson = Json.encodeToString(finalTags),
+                    tagsJson = Json.encodeToString(baseTags),
                     engineUsed = if (transcriptOutcome.text != null) "${transcriptionEngine.name} + ${summarizationEngine.name}" else "Caption Analysis + ${summarizationEngine.name}",
                     status = IngestionStatus.COMPLETED,
-                    errorMessage = null
+                    errorMessage = null,
+                    isContentOverride = if (summary.is_content_only) true else null
                 )
-                dao.update(updated)
+                val finalTags = if (ReelClassifier.classify(candidate) == ReelCategory.CONTENT) {
+                    ReelClassifier.ensureContentTag(baseTags)
+                } else {
+                    baseTags
+                }
+                dao.update(candidate.copy(tagsJson = Json.encodeToString(finalTags)))
             }
 
             postCompletionNotification(summary.title, summary.one_line_summary)

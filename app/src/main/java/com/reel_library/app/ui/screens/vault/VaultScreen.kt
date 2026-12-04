@@ -18,8 +18,11 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
@@ -44,6 +47,7 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -86,12 +90,14 @@ import androidx.compose.material.icons.filled.Language
 import androidx.compose.material.icons.filled.LocalOffer
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Menu
+import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.SmartToy
 import androidx.compose.material.icons.filled.Tune
+import androidx.compose.material.icons.filled.VideoLibrary
 import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -99,6 +105,8 @@ import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.FloatingActionButton
 import androidx.compose.material3.FloatingActionButtonDefaults
 import androidx.compose.material3.HorizontalDivider
@@ -134,6 +142,8 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
 import com.reel_library.app.data.model.IngestionStatus
+import com.reel_library.app.data.model.ReelCategory
+import com.reel_library.app.data.model.ReelClassifier
 import com.reel_library.app.data.model.ReelEntity
 import com.reel_library.app.ui.screens.vault.components.SortFilterBottomSheet
 import com.reel_library.app.ui.theme.ActiveBlue
@@ -622,10 +632,34 @@ fun VaultScreen(
                         )
                     }
                 } else {
-                    val allReelIds = remember(groupedReels) { groupedReels.flatMap { it.reels }.map { it.id } }
+                    val nonEmptyGroups = remember(groupedReels) { groupedReels.filter { it.reels.isNotEmpty() } }
+                    val allReelIds = remember(nonEmptyGroups) { nonEmptyGroups.flatMap { it.reels }.map { it.id } }
 
                     val gridState = rememberLazyGridState()
                     val listState = rememberLazyListState()
+
+                    val groupStartIndices = remember(nonEmptyGroups) {
+                        val starts = IntArray(nonEmptyGroups.size)
+                        var cursor = 0
+                        for (i in nonEmptyGroups.indices) {
+                            starts[i] = cursor
+                            val hasInlineHeader = if (i == 0) 0 else 1
+                            cursor += hasInlineHeader + nonEmptyGroups[i].reels.size
+                        }
+                        starts
+                    }
+
+                    val activeGroup by remember(nonEmptyGroups, groupStartIndices, viewMode) {
+                        derivedStateOf {
+                            val firstVisible = if (viewMode == ViewMode.GRID) {
+                                gridState.firstVisibleItemIndex
+                            } else {
+                                listState.firstVisibleItemIndex
+                            }
+                            val activeIdx = groupStartIndices.indexOfLast { it <= firstVisible }.coerceAtLeast(0)
+                            nonEmptyGroups.getOrNull(activeIdx) ?: nonEmptyGroups.firstOrNull()
+                        }
+                    }
 
                     val shouldLoadMoreGrid by remember {
                         derivedStateOf {
@@ -657,6 +691,23 @@ fun VaultScreen(
                         }
                     }
 
+                    // Static pinned header displaying the current visible date section and Select/Delete controls
+                    activeGroup?.let { currentHeaderGroup ->
+                        DateSectionHeader(
+                            primary = currentHeaderGroup.primaryHeader,
+                            secondary = currentHeaderGroup.secondaryHeader,
+                            colors = colors,
+                            showSelectButton = true,
+                            isSelectionMode = isSelectionMode,
+                            selectedCount = selectedReelIds.size,
+                            totalCount = allReelIds.size,
+                            onToggleSelectionMode = { viewModel.toggleSelectionMode() },
+                            onSelectAll = { viewModel.selectAllReels(allReelIds) },
+                            onDeleteSelected = { showDeleteConfirmDialog = true }
+                        )
+                        Spacer(modifier = Modifier.height(6.dp))
+                    }
+
                     when (viewMode) {
                             ViewMode.GRID -> {
                                 LazyVerticalGrid(
@@ -666,38 +717,32 @@ fun VaultScreen(
                                 horizontalArrangement = Arrangement.spacedBy(12.dp),
                                 modifier = Modifier.fillMaxSize()
                             ) {
-                                groupedReels.forEachIndexed { groupIndex, group ->
-                                    if (group.reels.isNotEmpty()) {
+                                nonEmptyGroups.forEachIndexed { groupIndex, group ->
+                                    if (groupIndex > 0) {
                                         item(span = { GridItemSpan(2) }) {
                                             DateSectionHeader(
                                                 primary = group.primaryHeader,
                                                 secondary = group.secondaryHeader,
                                                 colors = colors,
-                                                showSelectButton = (groupIndex == 0),
-                                                isSelectionMode = isSelectionMode,
-                                                selectedCount = selectedReelIds.size,
-                                                totalCount = allReelIds.size,
-                                                onToggleSelectionMode = { viewModel.toggleSelectionMode() },
-                                                onSelectAll = { viewModel.selectAllReels(allReelIds) },
-                                                onDeleteSelected = { showDeleteConfirmDialog = true }
+                                                showSelectButton = false
                                             )
                                         }
+                                    }
 
-                                        items(group.reels, key = { it.id }) { reel ->
-                                            RecallReelGridCard(
-                                                reel = reel,
-                                                colors = colors,
-                                                isSelectionMode = isSelectionMode,
-                                                isSelected = selectedReelIds.contains(reel.id),
-                                                onClick = {
-                                                    if (isSelectionMode) {
-                                                        viewModel.toggleSelectReel(reel.id)
-                                                    } else {
-                                                        viewModel.selectReelForDetail(reel.id)
-                                                    }
+                                    items(group.reels, key = { it.id }) { reel ->
+                                        RecallReelGridCard(
+                                            reel = reel,
+                                            colors = colors,
+                                            isSelectionMode = isSelectionMode,
+                                            isSelected = selectedReelIds.contains(reel.id),
+                                            onClick = {
+                                                if (isSelectionMode) {
+                                                    viewModel.toggleSelectReel(reel.id)
+                                                } else {
+                                                    viewModel.selectReelForDetail(reel.id)
                                                 }
-                                            )
-                                        }
+                                            }
+                                        )
                                     }
                                 }
 
@@ -770,41 +815,35 @@ fun VaultScreen(
                                 verticalArrangement = Arrangement.spacedBy(22.dp),
                                 modifier = Modifier.fillMaxSize()
                             ) {
-                                groupedReels.forEachIndexed { groupIndex, group ->
-                                    if (group.reels.isNotEmpty()) {
+                                nonEmptyGroups.forEachIndexed { groupIndex, group ->
+                                    if (groupIndex > 0) {
                                         item {
                                             DateSectionHeader(
                                                 primary = group.primaryHeader,
                                                 secondary = group.secondaryHeader,
                                                 colors = colors,
-                                                showSelectButton = (groupIndex == 0),
-                                                isSelectionMode = isSelectionMode,
-                                                selectedCount = selectedReelIds.size,
-                                                totalCount = allReelIds.size,
-                                                onToggleSelectionMode = { viewModel.toggleSelectionMode() },
-                                                onSelectAll = { viewModel.selectAllReels(allReelIds) },
-                                                onDeleteSelected = { showDeleteConfirmDialog = true }
+                                                showSelectButton = false
                                             )
                                         }
+                                    }
 
-                                        items(group.reels, key = { it.id }) { reel ->
-                                            RecallReelCard(
-                                                reel = reel,
-                                                showTags = preferences.showTagsOnCards,
-                                                colors = colors,
-                                                isSelectionMode = isSelectionMode,
-                                                isSelected = selectedReelIds.contains(reel.id),
-                                                onOpenReel = {
-                                                    if (isSelectionMode) {
-                                                        viewModel.toggleSelectReel(reel.id)
-                                                    } else {
-                                                        viewModel.selectReelForDetail(reel.id)
-                                                    }
-                                                },
-                                                onRetry = { viewModel.retryReel(reel) },
-                                                onDelete = { viewModel.deleteReel(reel.id) }
-                                            )
-                                        }
+                                    items(group.reels, key = { it.id }) { reel ->
+                                        RecallReelCard(
+                                            reel = reel,
+                                            showTags = preferences.showTagsOnCards,
+                                            colors = colors,
+                                            isSelectionMode = isSelectionMode,
+                                            isSelected = selectedReelIds.contains(reel.id),
+                                            onOpenReel = {
+                                                if (isSelectionMode) {
+                                                    viewModel.toggleSelectReel(reel.id)
+                                                } else {
+                                                    viewModel.selectReelForDetail(reel.id)
+                                                }
+                                            },
+                                            onRetry = { viewModel.retryReel(reel) },
+                                            onDelete = { viewModel.deleteReel(reel.id) }
+                                        )
                                     }
                                 }
 
@@ -987,19 +1026,27 @@ fun DateSectionHeader(
     ) {
         Row(
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            modifier = Modifier
+                .weight(1f)
+                .padding(end = 8.dp)
         ) {
             Text(
                 text = primary,
                 fontSize = 22.sp,
                 fontWeight = FontWeight.Bold,
-                color = colors.textPrimary
+                color = colors.textPrimary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f, fill = false)
             )
             Text(
                 text = secondary,
                 fontSize = 15.sp,
                 fontWeight = FontWeight.Normal,
                 color = colors.textMuted,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.padding(bottom = 2.dp)
             )
         }
@@ -1422,13 +1469,7 @@ fun RecallReelCard(
 
                 // Status Badge in Top Right
                 Box(modifier = Modifier.align(Alignment.TopEnd).padding(8.dp)) {
-                    RecallStatusPill(
-                        status = reel.status,
-                        transcript = reel.transcript,
-                        transcriptNote = reel.transcriptNote,
-                        errorMessage = reel.errorMessage,
-                        canonicalUrl = reel.canonicalUrl
-                    )
+                    RecallStatusPill(reel = reel)
                 }
             }
 
@@ -1566,42 +1607,31 @@ fun isUnsupportedLink(
     status: IngestionStatus,
     canonicalUrl: String?,
     errorMessage: String?
-): Boolean {
-    if (status == IngestionStatus.NOT_SUPPORTED && canonicalUrl != null && !canonicalUrl.contains("instagram.com")) {
-        return true
-    }
-    if (errorMessage != null && errorMessage.contains("unsupported link", ignoreCase = true)) {
-        return true
-    }
-    return false
-}
+): Boolean = ReelClassifier.isUnsupportedLink(status, canonicalUrl, errorMessage)
 
 fun isApiNotConfiguredError(
     status: IngestionStatus,
     errorMessage: String?,
     isApiKeyConfigured: Boolean? = null
-): Boolean {
-    if (status != IngestionStatus.FAILED && status != IngestionStatus.QUEUED) {
-        return false
-    }
-    if (errorMessage != null) {
-        val lower = errorMessage.lowercase()
-        if (lower.contains("api key") ||
-            lower.contains("api is not") ||
-            lower.contains("api not configured") ||
-            lower.contains("key is missing") ||
-            lower.contains("missing api") ||
-            lower.contains("key not configured") ||
-            lower.contains("no api key") ||
-            lower.contains("api key missing")
-        ) {
-            return true
-        }
-    }
-    if (status == IngestionStatus.FAILED && isApiKeyConfigured == false) {
-        return true
-    }
-    return false
+): Boolean = ReelClassifier.isApiNotConfigured(status, errorMessage, isApiKeyConfigured)
+
+@Composable
+fun RecallStatusPill(
+    reel: ReelEntity,
+    isApiKeyConfigured: Boolean = LocalIsApiKeyConfigured.current,
+    isDark: Boolean = LocalIsDarkTheme.current
+) {
+    val category = ReelClassifier.classify(reel, isApiKeyConfigured)
+    RecallStatusPill(
+        status = reel.status,
+        transcript = reel.transcript,
+        transcriptNote = reel.transcriptNote,
+        errorMessage = reel.errorMessage,
+        canonicalUrl = reel.canonicalUrl,
+        isContent = category == ReelCategory.CONTENT,
+        isApiKeyConfigured = isApiKeyConfigured,
+        isDark = isDark
+    )
 }
 
 @Composable
@@ -1611,20 +1641,22 @@ fun RecallStatusPill(
     transcriptNote: String? = null,
     errorMessage: String? = null,
     canonicalUrl: String? = null,
+    isContent: Boolean = false,
     isApiKeyConfigured: Boolean = LocalIsApiKeyConfigured.current,
     isDark: Boolean = LocalIsDarkTheme.current
 ) {
     val isUnsupported = isUnsupportedLink(status, canonicalUrl, errorMessage)
-    val isAudioUnavailable = !isUnsupported && (status == IngestionStatus.NOT_SUPPORTED ||
-        (status == IngestionStatus.COMPLETED && !com.reel_library.app.engine.Transcripts.hasSpokenTranscript(transcript)))
-
     val isApiMissing = !isUnsupported && isApiNotConfiguredError(status, errorMessage, isApiKeyConfigured)
+    val isAudioUnavailable = !isUnsupported && !isContent && (status == IngestionStatus.NOT_SUPPORTED ||
+        (status == IngestionStatus.COMPLETED && !com.reel_library.app.engine.Transcripts.hasSpokenTranscript(transcript)))
 
     val style = if (isDark) {
         if (isUnsupported) {
             StatusPillStyle("Not Supported Link", Color(0xFF2E1608), Color(0xFFFB923C), Color(0xFFF97316).copy(alpha = 0.4f))
         } else if (isApiMissing) {
             StatusPillStyle("API Not Set", Color(0xFF2E2008), Color(0xFFFBBF24), Color(0xFFF59E0B).copy(alpha = 0.4f))
+        } else if (isContent) {
+            StatusPillStyle("Content", Color(0xFF0D292A), Color(0xFF2DD4BF), Color(0xFF14B8A6).copy(alpha = 0.4f))
         } else if (isAudioUnavailable) {
             StatusPillStyle("Audio Not Available", Color(0xFF2E2008), Color(0xFFFBBF24), Color(0xFFF59E0B).copy(alpha = 0.35f))
         } else {
@@ -1644,6 +1676,8 @@ fun RecallStatusPill(
             StatusPillStyle("Not Supported Link", Color(0xFFFFEDD5), Color(0xFFC2410C), Color(0xFFFED7AA))
         } else if (isApiMissing) {
             StatusPillStyle("API Not Set", Color(0xFFFEF3C7), Color(0xFFB45309), Color(0xFFFDE68A))
+        } else if (isContent) {
+            StatusPillStyle("Content", Color(0xFFCCFBF1), Color(0xFF0F766E), Color(0xFF5EEAD4))
         } else if (isAudioUnavailable) {
             StatusPillStyle("Audio Not Available", Color(0xFFFEF3C7), Color(0xFFB45309), Color(0xFFFDE68A))
         } else {
@@ -2630,13 +2664,7 @@ fun RecallReelGridCard(
 
                 // Status Badge in Top Right
                 Box(modifier = Modifier.align(Alignment.TopEnd).padding(6.dp)) {
-                    RecallStatusPill(
-                        status = reel.status,
-                        transcript = reel.transcript,
-                        transcriptNote = reel.transcriptNote,
-                        errorMessage = reel.errorMessage,
-                        canonicalUrl = reel.canonicalUrl
-                    )
+                    RecallStatusPill(reel = reel)
                 }
             }
 
@@ -2776,13 +2804,7 @@ fun RecallReelTable(
                         if (!reel.userNotes.isNullOrBlank()) {
                             NotePill()
                         }
-                        RecallStatusPill(
-                            status = reel.status,
-                            transcript = reel.transcript,
-                            transcriptNote = reel.transcriptNote,
-                            errorMessage = reel.errorMessage,
-                            canonicalUrl = reel.canonicalUrl
-                        )
+                        RecallStatusPill(reel = reel)
                     }
 
                     // Source
@@ -2885,6 +2907,10 @@ fun ReelDetailScreen(
     var showNoteDialog by remember { mutableStateOf(false) }
     var editingNoteText by remember(currentReel.id, showNoteDialog) { mutableStateOf(currentReel.userNotes ?: "") }
     var showRunAiConfirmDialog by remember { mutableStateOf(false) }
+    var showDetailMenu by remember { mutableStateOf(false) }
+
+    val currentCategory = ReelClassifier.classify(currentReel, isApiKeyConfigured)
+    val isCurrentlyContent = currentCategory == ReelCategory.CONTENT
 
     val isRetryingMap by viewModel.isRetryingMap.collectAsState()
     val isRetrying = isRetryingMap[currentReel.id] == true
@@ -2924,6 +2950,8 @@ fun ReelDetailScreen(
             .fillMaxSize()
             .background(colors.background)
             .statusBarsPadding()
+            .navigationBarsPadding()
+            .imePadding()
     ) {
         // TOP APP BAR
         Row(
@@ -2980,6 +3008,89 @@ fun ReelDetailScreen(
                         tint = StatusError,
                         modifier = Modifier.size(19.dp)
                     )
+                }
+
+                // More Options Menu (Mark/Unmark as Content, Reset to Auto)
+                Box {
+                    NeumorphicIconButton(
+                        onClick = { showDetailMenu = true },
+                        colors = colors,
+                        size = 42.dp
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.MoreVert,
+                            contentDescription = "More Options",
+                            tint = colors.textPrimary,
+                            modifier = Modifier.size(19.dp)
+                        )
+                    }
+
+                    DropdownMenu(
+                        expanded = showDetailMenu,
+                        onDismissRequest = { showDetailMenu = false },
+                        modifier = Modifier
+                            .background(colors.surface)
+                            .border(0.8.dp, colors.border, RoundedCornerShape(12.dp))
+                    ) {
+                        DropdownMenuItem(
+                            text = {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = if (isCurrentlyContent) Icons.Default.Close else Icons.Default.VideoLibrary,
+                                        contentDescription = null,
+                                        tint = if (isCurrentlyContent) colors.textSecondary else Color(0xFF2DD4BF),
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                    Text(
+                                        text = if (isCurrentlyContent) "Unmark as Content" else "Mark as Content",
+                                        color = colors.textPrimary,
+                                        fontSize = 13.sp,
+                                        fontWeight = FontWeight.Medium
+                                    )
+                                }
+                            },
+                            onClick = {
+                                showDetailMenu = false
+                                val nextOverride = !isCurrentlyContent
+                                viewModel.setContentOverride(currentReel.id, nextOverride)
+                                Toast.makeText(
+                                    context,
+                                    if (nextOverride) "Marked as Content" else "Removed Content mark",
+                                    Toast.LENGTH_SHORT
+                                ).show()
+                            }
+                        )
+                        if (currentReel.isContentOverride != null) {
+                            DropdownMenuItem(
+                                text = {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Default.Refresh,
+                                            contentDescription = null,
+                                            tint = colors.textMuted,
+                                            modifier = Modifier.size(16.dp)
+                                        )
+                                        Text(
+                                            text = "Reset to Auto Status",
+                                            color = colors.textSecondary,
+                                            fontSize = 13.sp
+                                        )
+                                    }
+                                },
+                                onClick = {
+                                    showDetailMenu = false
+                                    viewModel.setContentOverride(currentReel.id, null)
+                                    Toast.makeText(context, "Status reset to automatic", Toast.LENGTH_SHORT).show()
+                                }
+                            )
+                        }
+                    }
                 }
             }
         }
@@ -3138,13 +3249,7 @@ fun ReelDetailScreen(
                             .align(Alignment.TopEnd)
                             .padding(10.dp)
                     ) {
-                        RecallStatusPill(
-                            status = currentReel.status,
-                            transcript = currentReel.transcript,
-                            transcriptNote = currentReel.transcriptNote,
-                            errorMessage = currentReel.errorMessage,
-                            canonicalUrl = currentReel.canonicalUrl
-                        )
+                        RecallStatusPill(reel = currentReel)
                     }
                 }
             }
@@ -4385,39 +4490,76 @@ fun ReelDetailScreen(
                     Spacer(modifier = Modifier.height(12.dp))
 
                     // Create Custom Tag Input Field
+                    val submitCustomTag: () -> Unit = {
+                        val trimmed = newTagInput.trim().removePrefix("#")
+                        if (trimmed.isNotBlank() && !tags.any { it.equals(trimmed, ignoreCase = true) }) {
+                            val updated = tags + trimmed
+                            viewModel.updateReelTags(currentReel.id, updated)
+                            newTagInput = ""
+                        }
+                    }
+
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        OutlinedTextField(
-                            value = newTagInput,
-                            onValueChange = { newTagInput = it },
-                            placeholder = { Text("Create custom tag...", color = colors.textMuted, fontSize = 12.sp) },
-                            singleLine = true,
-                            shape = RoundedCornerShape(12.dp),
-                            colors = OutlinedTextFieldDefaults.colors(
-                                focusedContainerColor = colors.pillBg,
-                                unfocusedContainerColor = colors.pillBg,
-                                focusedBorderColor = colors.accent,
-                                unfocusedBorderColor = colors.border,
-                                focusedTextColor = colors.textPrimary,
-                                unfocusedTextColor = colors.textPrimary
-                            ),
+                        Box(
                             modifier = Modifier
                                 .weight(1f)
                                 .height(48.dp)
-                        )
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(colors.pillBg)
+                                .border(1.dp, colors.border, RoundedCornerShape(12.dp))
+                                .padding(horizontal = 12.dp),
+                            contentAlignment = Alignment.CenterStart
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                BasicTextField(
+                                    value = newTagInput,
+                                    onValueChange = { newTagInput = it },
+                                    singleLine = true,
+                                    textStyle = TextStyle(
+                                        color = colors.textPrimary,
+                                        fontSize = 13.sp,
+                                        fontWeight = FontWeight.Medium
+                                    ),
+                                    cursorBrush = SolidColor(colors.accent),
+                                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
+                                    keyboardActions = KeyboardActions(onDone = { submitCustomTag() }),
+                                    modifier = Modifier.weight(1f),
+                                    decorationBox = { innerTextField ->
+                                        if (newTagInput.isEmpty()) {
+                                            Text(
+                                                text = "Add manual tag (e.g. girl, tips)...",
+                                                color = colors.textMuted,
+                                                fontSize = 12.sp,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                        }
+                                        innerTextField()
+                                    }
+                                )
+                                if (newTagInput.isNotEmpty()) {
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Icon(
+                                        imageVector = Icons.Default.Clear,
+                                        contentDescription = "Clear Tag Input",
+                                        tint = colors.textMuted,
+                                        modifier = Modifier
+                                            .size(16.dp)
+                                            .clickable { newTagInput = "" }
+                                    )
+                                }
+                            }
+                        }
 
                         NeumorphicButton(
-                            onClick = {
-                                val trimmed = newTagInput.trim().removePrefix("#")
-                                if (trimmed.isNotBlank() && !tags.any { it.equals(trimmed, ignoreCase = true) }) {
-                                    val updated = tags + trimmed
-                                    viewModel.updateReelTags(currentReel.id, updated)
-                                    newTagInput = ""
-                                }
-                            },
+                            onClick = submitCustomTag,
                             colors = colors,
                             shape = RoundedCornerShape(12.dp),
                             modifier = Modifier.height(48.dp)
