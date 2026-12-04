@@ -1,1 +1,1 @@
-17225c02bff6f11841734accf55ae5c6941a6c5c6878b43389cce6a71f2420c7  ReelLibrary-release-v1.2.5.apk
+5fb3cb20efa1d2b2101a19cc90a3bd3c536a9020c77645b8814dfcc67c6caf6f  ReelLibrary-release-v1.2.6.apk

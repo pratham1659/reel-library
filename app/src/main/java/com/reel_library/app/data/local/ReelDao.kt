@@ -50,6 +50,9 @@ interface ReelDao {
     @Query("UPDATE reels SET tagsJson = :tagsJson WHERE id = :id")
     suspend fun updateTags(id: Long, tagsJson: String)
 
+    @Query("UPDATE reels SET isContentOverride = :isContentOverride WHERE id = :id")
+    suspend fun updateContentOverride(id: Long, isContentOverride: Boolean?)
+
     @Query("DELETE FROM reels WHERE id = :id")
     suspend fun deleteById(id: Long)
 

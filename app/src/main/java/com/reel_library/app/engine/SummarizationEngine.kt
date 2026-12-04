@@ -29,7 +29,8 @@ object SummarizationPrompts {
           "actionable_takeaways": [
             "Detailed, exhaustive bullet point..."
           ],
-          "tags": ["3 to 6 relevant topic tags without #"]
+          "tags": ["3 to 6 relevant topic tags without #"],
+          "is_content_only": false
         }
 
         CRITICAL EXTRACTION GUIDELINES:
@@ -45,8 +46,11 @@ object SummarizationPrompts {
         3. DYNAMIC TAKEAWAY COUNT (DO NOT FORCE 5 POINTS):
            - If the reel has minimal content or only 1 to 3 simple ideas, return ONLY those genuine points (e.g. 2-3 points). Never artificially stretch, pad with filler, or repeat points just to reach an arbitrary count.
            - If the reel contains rich, dense, or multi-step content, extract AS MANY takeaways as are available in the reel (e.g. 5, 7, 10+ points). Never omit or skim any valuable takeaways.
-        4. OUTPUT FORMAT:
-           - Return ONLY raw, parseable JSON with the keys: 'title', 'one_line_summary', 'actionable_takeaways', and 'tags'.
+        4. CONTENT-ONLY DETECTION ("is_content_only"):
+           - Set "is_content_only": true ONLY when the reel has NO meaningful spoken educational/informative talks AND NO important/informative post caption (for example: purely visual/entertainment/dance/music/aesthetic/meme clips, or captions that are just emojis, hashtags, or filler like "wait for it" / "follow for more").
+           - Set "is_content_only": false whenever there are meaningful spoken talks OR an informative caption with useful facts, tips, links, recipes, or takeaways.
+        5. OUTPUT FORMAT:
+           - Return ONLY raw, parseable JSON with the keys: 'title', 'one_line_summary', 'actionable_takeaways', 'tags', and 'is_content_only'.
            - No markdown code fences (no ```json), no preamble, and no conversational text.
     """.trimIndent()
 }
@@ -537,8 +541,10 @@ class LocalMediaPipeSummarizerEngine(
                           ],
                           "tags": [
                             "3 to 5 relevant topic strings without #"
-                          ]
+                          ],
+                          "is_content_only": false
                         }
+                        Set "is_content_only": true if there are no meaningful spoken talks and no important/informative post caption (e.g. purely visual, music, or filler hashtags); otherwise false.
                         <end_of_turn>
                         <start_of_turn>model
                     """.trimIndent()

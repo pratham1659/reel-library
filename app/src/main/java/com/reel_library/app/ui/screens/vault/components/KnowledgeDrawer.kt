@@ -90,7 +90,10 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
 import com.reel_library.app.data.model.IngestionStatus
+import com.reel_library.app.data.model.ReelCategory
+import com.reel_library.app.data.model.ReelClassifier
 import com.reel_library.app.data.model.ReelEntity
+import com.reel_library.app.data.model.ReelSearchMatcher
 import com.reel_library.app.ui.theme.ActiveBlue
 import com.reel_library.app.ui.theme.DarkNeumorphic
 import com.reel_library.app.ui.theme.NeumorphicColors
@@ -107,6 +110,7 @@ import java.util.Locale
 enum class DrawerFilter {
     ALL,
     READY,
+    CONTENT,
     AUDIO_UNAVAILABLE,
     PROCESSING,
     API_NOT_SET,
@@ -120,29 +124,11 @@ enum class DrawerSortOrder {
     TITLE
 }
 
-fun isApiMissingForReel(reel: ReelEntity): Boolean {
-    val msg = reel.errorMessage?.lowercase() ?: ""
-    return reel.status == IngestionStatus.FAILED && (
-        msg.contains("api key") ||
-        msg.contains("api is not") ||
-        msg.contains("api not configured") ||
-        msg.contains("key is missing") ||
-        msg.contains("missing api") ||
-        msg.contains("key not configured") ||
-        msg.contains("no api key") ||
-        msg.contains("api key missing")
-    )
-}
+fun isApiMissingForReel(reel: ReelEntity): Boolean =
+    ReelClassifier.isApiNotConfigured(reel.status, reel.errorMessage)
 
-fun isUnsupportedLinkForReel(reel: ReelEntity): Boolean {
-    if (reel.status == IngestionStatus.NOT_SUPPORTED && !reel.canonicalUrl.contains("instagram.com")) {
-        return true
-    }
-    if (reel.errorMessage?.contains("unsupported link", ignoreCase = true) == true) {
-        return true
-    }
-    return false
-}
+fun isUnsupportedLinkForReel(reel: ReelEntity): Boolean =
+    ReelClassifier.isUnsupportedLink(reel.status, reel.canonicalUrl, reel.errorMessage)
 
 @Composable
 fun KnowledgeDrawerContent(
@@ -166,22 +152,27 @@ fun KnowledgeDrawerContent(
     // Counts for filters
     val totalCount = reels.size
 
-    val readyCount = remember(reels) { reels.count { it.status == IngestionStatus.COMPLETED && com.reel_library.app.engine.Transcripts.hasSpokenTranscript(it.transcript) } }
+    val readyCount = remember(reels) {
+        reels.count { ReelClassifier.classify(it) == ReelCategory.READY }
+    }
+    val contentCount = remember(reels) {
+        reels.count { ReelClassifier.classify(it) == ReelCategory.CONTENT }
+    }
     val audioUnavailableCount = remember(reels) {
         reels.count {
-            it.status == IngestionStatus.NOT_SUPPORTED ||
-            (it.status == IngestionStatus.COMPLETED && !com.reel_library.app.engine.Transcripts.hasSpokenTranscript(it.transcript))
+            val c = ReelClassifier.classify(it)
+            c == ReelCategory.AUDIO_UNAVAILABLE || c == ReelCategory.UNSUPPORTED_LINK
         }
     }
     val processingCount = remember(reels) {
-        reels.count {
-            it.status != IngestionStatus.COMPLETED &&
-            it.status != IngestionStatus.FAILED &&
-            it.status != IngestionStatus.NOT_SUPPORTED
-        }
+        reels.count { ReelClassifier.classify(it) == ReelCategory.PROCESSING }
     }
-    val apiNotSetCount = remember(reels) { reels.count { isApiMissingForReel(it) } }
-    val failedCount = remember(reels) { reels.count { it.status == IngestionStatus.FAILED && !isApiMissingForReel(it) } }
+    val apiNotSetCount = remember(reels) {
+        reels.count { ReelClassifier.classify(it) == ReelCategory.API_NOT_SET }
+    }
+    val failedCount = remember(reels) {
+        reels.count { ReelClassifier.classify(it) == ReelCategory.FAILED }
+    }
     val notesCount = remember(reels) { reels.count { !it.userNotes.isNullOrBlank() } }
 
     // Colors according to theme
@@ -195,32 +186,23 @@ fun KnowledgeDrawerContent(
     val filteredReels = remember(reels, selectedFilter, searchQuery, sortOrder) {
         var list = reels
 
-        // 1. Text Search Filter
+        // 1. Text Search Filter (tags + all content text)
         if (searchQuery.isNotBlank()) {
-            val q = searchQuery.trim().lowercase()
-            list = list.filter {
-                (it.title?.contains(q, ignoreCase = true) == true) ||
-                (it.oneLineSummary?.contains(q, ignoreCase = true) == true) ||
-                (it.creatorHandle?.contains(q, ignoreCase = true) == true) ||
-                (it.tagsJson.contains(q, ignoreCase = true))
-            }
+            list = list.filter { ReelSearchMatcher.matches(it, searchQuery) }
         }
 
         // 2. Category / Status Filter
         list = when (selectedFilter) {
             DrawerFilter.ALL -> list
-            DrawerFilter.READY -> list.filter { it.status == IngestionStatus.COMPLETED && com.reel_library.app.engine.Transcripts.hasSpokenTranscript(it.transcript) }
+            DrawerFilter.READY -> list.filter { ReelClassifier.classify(it) == ReelCategory.READY }
+            DrawerFilter.CONTENT -> list.filter { ReelClassifier.classify(it) == ReelCategory.CONTENT }
             DrawerFilter.AUDIO_UNAVAILABLE -> list.filter {
-                it.status == IngestionStatus.NOT_SUPPORTED ||
-                (it.status == IngestionStatus.COMPLETED && !com.reel_library.app.engine.Transcripts.hasSpokenTranscript(it.transcript))
+                val c = ReelClassifier.classify(it)
+                c == ReelCategory.AUDIO_UNAVAILABLE || c == ReelCategory.UNSUPPORTED_LINK
             }
-            DrawerFilter.PROCESSING -> list.filter {
-                it.status != IngestionStatus.COMPLETED &&
-                it.status != IngestionStatus.FAILED &&
-                it.status != IngestionStatus.NOT_SUPPORTED
-            }
-            DrawerFilter.API_NOT_SET -> list.filter { isApiMissingForReel(it) }
-            DrawerFilter.FAILED -> list.filter { it.status == IngestionStatus.FAILED && !isApiMissingForReel(it) }
+            DrawerFilter.PROCESSING -> list.filter { ReelClassifier.classify(it) == ReelCategory.PROCESSING }
+            DrawerFilter.API_NOT_SET -> list.filter { ReelClassifier.classify(it) == ReelCategory.API_NOT_SET }
+            DrawerFilter.FAILED -> list.filter { ReelClassifier.classify(it) == ReelCategory.FAILED }
             DrawerFilter.NOTES -> list.filter { !it.userNotes.isNullOrBlank() }
         }
 
@@ -410,6 +392,13 @@ fun KnowledgeDrawerContent(
                             selected = selectedFilter == DrawerFilter.READY,
                             isDark = isDarkTheme,
                             onClick = { selectedFilter = DrawerFilter.READY }
+                        )
+                        DrawerFilterChip(
+                            label = "Content",
+                            count = contentCount,
+                            selected = selectedFilter == DrawerFilter.CONTENT,
+                            isDark = isDarkTheme,
+                            onClick = { selectedFilter = DrawerFilter.CONTENT }
                         )
                         DrawerFilterChip(
                             label = "Audio Not Available",
@@ -708,6 +697,7 @@ private fun DrawerFilterChip(
         if (selected) {
             when (label) {
                 "Ready" -> Color(0xFF132819)
+                "Content" -> Color(0xFF0D292A)
                 "Audio Not Available" -> Color(0xFF2E2008)
                 "Failed" -> Color(0xFF331616)
                 else -> Color(0xFF202336)
@@ -717,6 +707,7 @@ private fun DrawerFilterChip(
         if (selected) {
             when (label) {
                 "Ready" -> Color(0xFFDCFCE7)
+                "Content" -> Color(0xFFCCFBF1)
                 "Audio Not Available" -> Color(0xFFFEF3C7)
                 "Failed" -> Color(0xFFFEE2E2)
                 else -> Color(0xFFEFF6FF)
@@ -724,6 +715,7 @@ private fun DrawerFilterChip(
         } else {
             when (label) {
                 "Ready" -> Color(0xFFF0FDF4)
+                "Content" -> Color(0xFFF0FDFA)
                 "Audio Not Available" -> Color(0xFFFFFBEB)
                 "Failed" -> Color(0xFFFEF2F2)
                 else -> Color(0xFFF1F5F9)
@@ -735,6 +727,7 @@ private fun DrawerFilterChip(
         if (selected) {
             when (label) {
                 "Ready" -> StatusReady
+                "Content" -> Color(0xFF14B8A6)
                 "Audio Not Available" -> Color(0xFFF59E0B)
                 "Failed" -> StatusError
                 else -> ActiveBlue
@@ -744,6 +737,7 @@ private fun DrawerFilterChip(
         if (selected) {
             when (label) {
                 "Ready" -> Color(0xFF86EFAC)
+                "Content" -> Color(0xFF5EEAD4)
                 "Audio Not Available" -> Color(0xFFFDE68A)
                 "Failed" -> Color(0xFFFCA5A5)
                 else -> ActiveBlue
@@ -751,6 +745,7 @@ private fun DrawerFilterChip(
         } else {
             when (label) {
                 "Ready" -> Color(0xFFBBF7D0)
+                "Content" -> Color(0xFF99F6E4)
                 "Audio Not Available" -> Color(0xFFFDE68A)
                 "Failed" -> Color(0xFFFECACA)
                 else -> Color(0xFFE2E8F0)
@@ -762,6 +757,7 @@ private fun DrawerFilterChip(
         if (selected) {
             when (label) {
                 "Ready" -> StatusReady
+                "Content" -> Color(0xFF2DD4BF)
                 "Audio Not Available" -> Color(0xFFFBBF24)
                 "Failed" -> StatusError
                 else -> TextPrimary
@@ -769,6 +765,7 @@ private fun DrawerFilterChip(
         } else {
             when (label) {
                 "Ready" -> StatusReady.copy(alpha = 0.85f)
+                "Content" -> Color(0xFF2DD4BF).copy(alpha = 0.85f)
                 "Audio Not Available" -> Color(0xFFFBBF24).copy(alpha = 0.85f)
                 "Failed" -> StatusError.copy(alpha = 0.85f)
                 else -> TextSecondary
@@ -778,6 +775,7 @@ private fun DrawerFilterChip(
         if (selected) {
             when (label) {
                 "Ready" -> Color(0xFF15803D)
+                "Content" -> Color(0xFF0F766E)
                 "Audio Not Available" -> Color(0xFFB45309)
                 "Failed" -> Color(0xFFDC2626)
                 else -> ActiveBlue
@@ -785,6 +783,7 @@ private fun DrawerFilterChip(
         } else {
             when (label) {
                 "Ready" -> Color(0xFF166534)
+                "Content" -> Color(0xFF115E59)
                 "Audio Not Available" -> Color(0xFF92400E)
                 "Failed" -> Color(0xFF991B1B)
                 else -> Color(0xFF475569)
@@ -795,6 +794,7 @@ private fun DrawerFilterChip(
     val countColor = if (selected) {
         when (label) {
             "Ready" -> if (isDark) StatusReady else Color(0xFF15803D)
+            "Content" -> if (isDark) Color(0xFF2DD4BF) else Color(0xFF0F766E)
             "Audio Not Available" -> if (isDark) Color(0xFFFBBF24) else Color(0xFFB45309)
             "Failed" -> if (isDark) StatusError else Color(0xFFDC2626)
             else -> ActiveBlue
@@ -802,6 +802,7 @@ private fun DrawerFilterChip(
     } else {
         when (label) {
             "Ready" -> if (isDark) StatusReady.copy(alpha = 0.7f) else Color(0xFF15803D)
+            "Content" -> if (isDark) Color(0xFF2DD4BF).copy(alpha = 0.7f) else Color(0xFF115E59)
             "Audio Not Available" -> if (isDark) Color(0xFFFBBF24).copy(alpha = 0.7f) else Color(0xFF92400E)
             "Failed" -> if (isDark) StatusError.copy(alpha = 0.7f) else Color(0xFFDC2626)
             else -> (if (isDark) TextMuted else Color(0xFF94A3B8))
@@ -890,20 +891,19 @@ private fun DrawerReelCard(
             }
 
             // Status indicator dot
-            val isUnsupported = isUnsupportedLinkForReel(reel)
-            val isAudioUnavailable = !isUnsupported && (reel.status == IngestionStatus.NOT_SUPPORTED ||
-                (reel.status == IngestionStatus.COMPLETED && !com.reel_library.app.engine.Transcripts.hasSpokenTranscript(reel.transcript)))
-            val isApiMissing = !isUnsupported && isApiMissingForReel(reel)
-            val dotColor = when {
-                isUnsupported -> Color(0xFFFB923C) // Orange for Unsupported Link
-                isApiMissing -> Color(0xFFFBBF24) // Amber for API Not Set
-                reel.status == IngestionStatus.FAILED -> StatusError
-                isAudioUnavailable -> Color(0xFFFBBF24)
-                reel.status == IngestionStatus.COMPLETED -> StatusReady
-                reel.status == IngestionStatus.TRANSCRIBING -> Color(0xFFC084FC)
-                reel.status == IngestionStatus.SUMMARIZING -> Color(0xFFFB923C)
-                reel.status == IngestionStatus.EXTRACTING -> Color(0xFF38BDF8)
-                else -> Color(0xFF94A3B8)
+            val dotColor = when (ReelClassifier.classify(reel)) {
+                ReelCategory.UNSUPPORTED_LINK -> Color(0xFFFB923C) // Orange for Unsupported Link
+                ReelCategory.API_NOT_SET -> Color(0xFFFBBF24) // Amber for API Not Set
+                ReelCategory.FAILED -> StatusError
+                ReelCategory.CONTENT -> Color(0xFF2DD4BF) // Teal for Content
+                ReelCategory.AUDIO_UNAVAILABLE -> Color(0xFFFBBF24)
+                ReelCategory.READY -> StatusReady
+                ReelCategory.PROCESSING -> when (reel.status) {
+                    IngestionStatus.TRANSCRIBING -> Color(0xFFC084FC)
+                    IngestionStatus.SUMMARIZING -> Color(0xFFFB923C)
+                    IngestionStatus.EXTRACTING -> Color(0xFF38BDF8)
+                    else -> Color(0xFF94A3B8)
+                }
             }
             Box(
                 modifier = Modifier

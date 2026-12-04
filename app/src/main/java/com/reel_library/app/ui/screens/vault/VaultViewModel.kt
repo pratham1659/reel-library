@@ -7,7 +7,11 @@ import com.reel_library.app.data.local.AppDatabase
 import com.reel_library.app.data.model.GroupBy
 import com.reel_library.app.data.model.IngestionStatus
 import com.reel_library.app.data.model.OrderBy
+import com.reel_library.app.data.model.ReelCategory
+import com.reel_library.app.data.model.ReelClassifier
+import com.reel_library.app.data.model.ReelCleanupPolicy
 import com.reel_library.app.data.model.ReelEntity
+import com.reel_library.app.data.model.ReelSearchMatcher
 import com.reel_library.app.data.model.SortDirection
 import com.reel_library.app.data.model.ViewMode
 import com.reel_library.app.engine.GroqWhisperEngine
@@ -67,7 +71,43 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
 
     init {
         viewModelScope.launch(kotlinx.coroutines.Dispatchers.IO) {
+            cleanupExpiredNoContentReels()
+            ensureContentTagsForExistingReels()
             reprocessDemoReelsIfNeeded()
+        }
+    }
+
+    suspend fun ensureContentTagsForExistingReels() {
+        try {
+            val allReels = dao.getAllReelsSync()
+            allReels.forEach { reel ->
+                if (ReelClassifier.classify(reel) == ReelCategory.CONTENT) {
+                    val currentTags = ReelClassifier.decodeStringList(reel.tagsJson)
+                    val syncedTags = ReelClassifier.ensureContentTag(currentTags)
+                    if (syncedTags != currentTags) {
+                        dao.updateTags(reel.id, Json.encodeToString(syncedTags))
+                    }
+                }
+            }
+        } catch (e: Exception) {
+            android.util.Log.e("ReelLibrary", "ensureContentTagsForExistingReels error", e)
+        }
+    }
+
+    suspend fun cleanupExpiredNoContentReels(nowMillis: Long = System.currentTimeMillis()): Int {
+        return try {
+            val allReels = dao.getAllReelsSync()
+            val expiredIds = allReels
+                .filter { ReelCleanupPolicy.shouldAutoDeleteAfterSevenDays(it, nowMillis) }
+                .map { it.id }
+            if (expiredIds.isNotEmpty()) {
+                dao.deleteByIds(expiredIds)
+                android.util.Log.d("ReelLibrary", "Auto-deleted ${expiredIds.size} expired no-content reel(s) older than 7 days")
+            }
+            expiredIds.size
+        } catch (e: Exception) {
+            android.util.Log.e("ReelLibrary", "cleanupExpiredNoContentReels error", e)
+            0
         }
     }
 
@@ -142,13 +182,8 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
 
             // If user typed something, first prioritize tags from reels matching query
             if (q.isNotEmpty()) {
-                val cleanQ = q.removePrefix("#").removePrefix("@")
-                reels.filter { reel ->
-                    reel.title?.contains(cleanQ, ignoreCase = true) == true ||
-                    reel.caption?.contains(cleanQ, ignoreCase = true) == true ||
-                    reel.oneLineSummary?.contains(cleanQ, ignoreCase = true) == true ||
-                    reel.transcript?.contains(cleanQ, ignoreCase = true) == true ||
-                    reel.tagsJson.contains(cleanQ, ignoreCase = true)
+                reels.filter { matchingReel ->
+                    ReelSearchMatcher.matches(matchingReel, q)
                 }.forEach { matchingReel ->
                     try {
                         val tags = Json.decodeFromString<List<String>>(matchingReel.tagsJson)
@@ -197,38 +232,12 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
             initialValue = emptyList()
         )
 
-    // Comprehensive real-time multi-field search across titles, summaries, tags, context, notes & handles
-    private val rawReelsFlow = combine(allVaultReels, searchQuery, isAiSearchEnabled) { allReels, query, aiEnabled ->
-        val q = query.trim()
-        if (q.isBlank()) {
+    // Comprehensive real-time multi-field search across tags and all reel content text
+    private val rawReelsFlow = combine(allVaultReels, searchQuery) { allReels, query ->
+        if (query.isBlank()) {
             allReels
         } else {
-            val terms = q.lowercase().split("\\s+".toRegex()).filter { it.isNotBlank() }
-            allReels.filter { reel ->
-                terms.all { term ->
-                    val cleanTerm = term.removePrefix("#").removePrefix("@")
-                    val basicMatch = (reel.title?.contains(term, ignoreCase = true) == true) ||
-                        (reel.title?.contains(cleanTerm, ignoreCase = true) == true) ||
-                        (reel.caption?.contains(term, ignoreCase = true) == true) ||
-                        (reel.userNotes?.contains(term, ignoreCase = true) == true) ||
-                        (reel.creatorHandle?.contains(term, ignoreCase = true) == true) ||
-                        (reel.creatorHandle?.contains(cleanTerm, ignoreCase = true) == true) ||
-                        (reel.canonicalUrl.contains(term, ignoreCase = true))
-
-                    if (aiEnabled) {
-                        basicMatch ||
-                        (reel.oneLineSummary?.contains(term, ignoreCase = true) == true) ||
-                        (reel.oneLineSummary?.contains(cleanTerm, ignoreCase = true) == true) ||
-                        (reel.tagsJson.contains(term, ignoreCase = true)) ||
-                        (reel.tagsJson.contains(cleanTerm, ignoreCase = true)) ||
-                        (reel.takeawaysJson.contains(term, ignoreCase = true)) ||
-                        (reel.takeawaysJson.contains(cleanTerm, ignoreCase = true)) ||
-                        (reel.transcript?.contains(term, ignoreCase = true) == true)
-                    } else {
-                        basicMatch
-                    }
-                }
-            }
+            allReels.filter { reel -> ReelSearchMatcher.matches(reel, query) }
         }
     }
 
@@ -522,13 +531,13 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
                                 }
                             }
                         }
-                        val finalTags = rawTags.take(8).toList()
+                        val baseTags = rawTags.take(8).toList()
 
-                        val updated = reel.copy(
+                        val candidate = reel.copy(
                             title = summary.title,
                             oneLineSummary = summary.one_line_summary,
                             takeawaysJson = kotlinx.serialization.json.Json.encodeToString(summary.actionable_takeaways),
-                            tagsJson = kotlinx.serialization.json.Json.encodeToString(finalTags),
+                            tagsJson = kotlinx.serialization.json.Json.encodeToString(baseTags),
                             creatorHandle = parsedHandle ?: reel.creatorHandle,
                             caption = cleanCaption.ifBlank { reel.caption },
                             transcript = outcome.text,
@@ -536,9 +545,15 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
                             thumbnailUrl = metadata?.thumbnailUrl ?: reel.thumbnailUrl,
                             status = IngestionStatus.COMPLETED,
                             engineUsed = if (outcome.text != null) "${transcriber.name} + ${summarizer.name}" else "Caption Analysis + ${summarizer.name}",
-                            errorMessage = null
+                            errorMessage = null,
+                            isContentOverride = if (summary.is_content_only) true else null
                         )
-                        dao.update(updated)
+                        val finalTags = if (ReelClassifier.classify(candidate) == ReelCategory.CONTENT) {
+                            ReelClassifier.ensureContentTag(baseTags)
+                        } else {
+                            baseTags
+                        }
+                        dao.update(candidate.copy(tagsJson = kotlinx.serialization.json.Json.encodeToString(finalTags)))
                     } else {
                         val err = summaryResult.exceptionOrNull()?.message ?: "AI summarization failed"
                         val updated = reel.copy(
@@ -620,13 +635,13 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
                                 }
                             }
                         }
-                        val finalTags = rawTags.take(8).toList()
+                        val baseTags = rawTags.take(8).toList()
 
-                        val updated = reel.copy(
+                        val candidate = reel.copy(
                             title = summary.title,
                             oneLineSummary = summary.one_line_summary,
                             takeawaysJson = kotlinx.serialization.json.Json.encodeToString(summary.actionable_takeaways),
-                            tagsJson = kotlinx.serialization.json.Json.encodeToString(finalTags),
+                            tagsJson = kotlinx.serialization.json.Json.encodeToString(baseTags),
                             creatorHandle = parsedHandle ?: reel.creatorHandle,
                             caption = cleanCaption.ifBlank { reel.caption },
                             transcript = outcome.text,
@@ -634,9 +649,15 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
                             thumbnailUrl = metadata?.thumbnailUrl ?: reel.thumbnailUrl,
                             status = IngestionStatus.COMPLETED,
                             engineUsed = if (outcome.text != null) "${transcriber.name} + ${summarizer.name}" else "Caption Analysis + ${summarizer.name}",
-                            errorMessage = null
+                            errorMessage = null,
+                            isContentOverride = if (summary.is_content_only) true else null
                         )
-                        dao.update(updated)
+                        val finalTags = if (ReelClassifier.classify(candidate) == ReelCategory.CONTENT) {
+                            ReelClassifier.ensureContentTag(baseTags)
+                        } else {
+                            baseTags
+                        }
+                        dao.update(candidate.copy(tagsJson = kotlinx.serialization.json.Json.encodeToString(finalTags)))
                     } else {
                         val err = summaryResult.exceptionOrNull()?.message ?: "Processing failed: Summarization returned no data"
                         val failedReel = reel.copy(
@@ -711,9 +732,9 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
                             }
                         }
                     }
-                    val finalTags = rawTags.take(8).toList()
+                    val baseTags = rawTags.take(8).toList()
 
-                    val updated = reel.copy(
+                    val candidate = reel.copy(
                         transcript = outcome.text,
                         transcriptNote = null,
                         audioPath = metadata?.audioFile?.absolutePath ?: reel.audioPath,
@@ -721,12 +742,17 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
                         title = summary?.title ?: reel.title,
                         oneLineSummary = summary?.one_line_summary ?: reel.oneLineSummary,
                         takeawaysJson = if (summary != null) kotlinx.serialization.json.Json.encodeToString(summary.actionable_takeaways) else reel.takeawaysJson,
-                        tagsJson = if (finalTags.isNotEmpty()) kotlinx.serialization.json.Json.encodeToString(finalTags) else reel.tagsJson,
+                        tagsJson = if (baseTags.isNotEmpty()) kotlinx.serialization.json.Json.encodeToString(baseTags) else reel.tagsJson,
                         engineUsed = "${transcriber.name} + ${summarizer.name}",
                         status = IngestionStatus.COMPLETED,
-                        errorMessage = null
+                        errorMessage = null,
+                        isContentOverride = if (summary?.is_content_only == true) true else null
                     )
-                    dao.update(updated)
+                    val syncedTags = ReelClassifier.syncContentTag(
+                        ReelClassifier.decodeStringList(candidate.tagsJson),
+                        ReelClassifier.classify(candidate) == ReelCategory.CONTENT
+                    )
+                    dao.update(candidate.copy(tagsJson = Json.encodeToString(syncedTags)))
                 } else {
                     // Audio still not available; DO NOT run LLM call to save quota.
                     val updated = reel.copy(
@@ -786,6 +812,17 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             val json = kotlinx.serialization.json.Json.encodeToString(tags)
             dao.updateTags(id, json)
+        }
+    }
+
+    fun setContentOverride(id: Long, isContentOverride: Boolean?) {
+        viewModelScope.launch {
+            val reel = dao.getReelById(id).first() ?: return@launch
+            val updated = reel.copy(isContentOverride = isContentOverride)
+            val isContent = ReelClassifier.classify(updated) == ReelCategory.CONTENT
+            val currentTags = ReelClassifier.decodeStringList(updated.tagsJson)
+            val syncedTags = ReelClassifier.syncContentTag(currentTags, isContent)
+            dao.update(updated.copy(tagsJson = Json.encodeToString(syncedTags)))
         }
     }
 }

@@ -3,7 +3,6 @@ import java.util.Properties
 
 plugins {
     alias(libs.plugins.android.application)
-    alias(libs.plugins.kotlin.android)
     alias(libs.plugins.kotlin.compose)
     alias(libs.plugins.kotlin.serialization)
     alias(libs.plugins.ksp)
@@ -11,14 +10,14 @@ plugins {
 
 android {
     namespace = "com.reel_library.app"
-    compileSdk = 35
+    compileSdk = 37
 
     defaultConfig {
         applicationId = "com.reel_library.app"
         minSdk = 26
         targetSdk = 35
-        versionCode = 7
-        versionName = "1.2.5"
+        versionCode = 8
+        versionName = "1.2.6"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         vectorDrawables {
@@ -125,12 +124,11 @@ android {
         targetCompatibility = JavaVersion.VERSION_17
     }
 
-    kotlinOptions {
-        jvmTarget = "17"
-    }
-
     testOptions {
-        unitTests.isReturnDefaultValues = true
+        unitTests {
+            isReturnDefaultValues = true
+            isIncludeAndroidResources = true
+        }
     }
 
 
@@ -147,23 +145,19 @@ android {
             useLegacyPackaging = false
         }
     }
-
-    applicationVariants.all {
-        val variant = this
-        if (variant.buildType.name == "release") {
-            variant.outputs.all {
-                val output = this as? com.android.build.gradle.internal.api.BaseVariantOutputImpl
-                output?.outputFileName = "ReelLibrary-release-v${variant.versionName}.apk"
-            }
-        }
-    }
 }
 
-val copyReleaseApk by tasks.registering(Copy::class) {
+val copyReleaseApk = tasks.register<Copy>("copyReleaseApk") {
     from(layout.buildDirectory.dir("outputs/apk/release"))
     include("*.apk")
     into(rootProject.layout.projectDirectory.dir("release"))
-    rename { "ReelLibrary-release-v1.2.5.apk" }
+    rename { "ReelLibrary-release-v${android.defaultConfig.versionName}.apk" }
+}
+
+kotlin {
+    compilerOptions {
+        jvmTarget.set(org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_17)
+    }
 }
 
 tasks.matching { it.name == "assembleRelease" }.configureEach {
@@ -205,8 +199,8 @@ dependencies {
     // MediaPipe GenAI for On-Device LLM Inference (0.10.24+ for 16 KB ELF page alignment)
     implementation("com.google.mediapipe:tasks-genai:0.10.35")
 
-    // Google Sign-In & Google Play Services Auth for Google Drive Personal Cloud
-    implementation("com.google.android.gms:play-services-auth:22.0.0")
+    // Google Sign-In & Google Play Services Auth for Google Drive Personal Cloud (21.x retains GoogleSignInClient)
+    implementation("com.google.android.gms:play-services-auth:21.3.0")
 
     // Unit Testing
     testImplementation(libs.junit)

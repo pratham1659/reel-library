@@ -200,4 +200,33 @@ class SummarizationEngineTest {
         assertEquals(listOf("qwen/qwen3.8-27b", "qwen/qwen3.8-27b"), interceptedModels)
         assertFalse("Must never fallback to any Llama models on retry", interceptedModels.any { it.contains("llama", ignoreCase = true) })
     }
+
+    @Test
+    fun testGroqSummarizerEngine_parsesIsContentOnlyFlag() = runBlocking {
+        val interceptor = Interceptor { chain ->
+            val req = chain.request()
+            Response.Builder()
+                .request(req)
+                .protocol(Protocol.HTTP_1_1)
+                .code(200)
+                .message("OK")
+                .body("""
+                    {
+                      "choices": [
+                        {
+                          "message": {
+                            "content": "{\"title\":\"Visual Lifestyle Clip\",\"one_line_summary\":\"Music and visual clip without spoken commentary.\",\"actionable_takeaways\":[],\"tags\":[\"girl\",\"aesthetic\"],\"is_content_only\":true}"
+                          }
+                        }
+                      ]
+                    }
+                """.trimIndent().toResponseBody("application/json".toMediaType()))
+                .build()
+        }
+        val client = OkHttpClient.Builder().addInterceptor(interceptor).build()
+        val engine = GroqSummarizerEngine(apiKey = "gsk_test123", client = client)
+        val result = engine.summarize("#girl #aesthetic 😍", "")
+        assertTrue(result.isSuccess)
+        assertTrue(result.getOrNull()?.is_content_only == true)
+    }
 }

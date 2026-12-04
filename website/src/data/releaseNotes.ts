@@ -16,9 +16,60 @@ export interface ReleaseNote {
 
 export const releaseNotesData: ReleaseNote[] = [
   {
+    version: 'v1.2.6',
+    date: 'December 2026',
+    isLatest: true,
+    title: 'Unified Tag + Content Search, Content Category & Filter, Sticky Date Header & 7-Day Auto-Cleanup',
+    summary: 'Search now matches tags and content text simultaneously across the main vault and sidebar, introduces the new Content badge/filter with AI detection and manual toggle, pins the Home Screen date and Select/Delete header while scrolling, fixes tag input keyboard/system overlap, and automatically purges empty unsupported reels after 7 days.',
+    categories: [
+      {
+        category: 'Search & Discovery',
+        badgeColor: 'bg-blue-500/10 text-blue-300 border-blue-500/30',
+        items: [
+          {
+            title: 'Unified Tag + Content Text Search',
+            description: 'Typing any tag or multi-word query (such as "girl" or "girl workout") now searches tags, titles, summaries, takeaways, captions, transcripts, personal notes, and creator handles at the same time in both the main Vault and the sidebar drawer.'
+          }
+        ]
+      },
+      {
+        category: 'Content Classification & Sidebar',
+        badgeColor: 'bg-teal-500/10 text-teal-300 border-teal-500/30',
+        items: [
+          {
+            title: 'New "Content" Status & Sidebar Filter',
+            description: 'Added the "Content" filter right after "Ready" in the sidebar drawer and matching Teal status pills for reels without spoken audio or meaningful captions/talks, while keeping "Audio Not Available" for reels with useful caption summaries.'
+          },
+          {
+            title: 'AI Detection, Self-Tag & Manual Toggle',
+            description: 'AI summarization detects content-only clips automatically, tags Content reels with #Content, and adds a "Mark as Content" / "Unmark as Content" menu option on the Reel Detail screen.'
+          },
+          {
+            title: '7-Day Automatic Cleanup for Empty Reels',
+            description: 'Automatically removes unsupported or empty "no content available" reels older than 7 days while strictly preserving any reel that has a thumbnail, caption, transcript, takeaways, or user notes.'
+          }
+        ]
+      },
+      {
+        category: 'Home Feed & Tag Editor Polish',
+        badgeColor: 'bg-pink-500/10 text-pink-300 border-pink-500/30',
+        items: [
+          {
+            title: 'Sticky Date & Select/Delete Header',
+            description: 'The Home Screen date header (e.g. Today, Dec 4) and Select/Delete controls stay pinned at the top while scrolling and dynamically update to show the current visible date section.'
+          },
+          {
+            title: 'Keyboard-Safe Manual Tag Input',
+            description: 'Fixed vertical clipping and Android keyboard/navigation bar overlap on the Reel Detail manual tag field with proper IME padding, adjustResize, and clear placeholder guidance.'
+          }
+        ]
+      }
+    ]
+  },
+  {
     version: 'v1.2.5',
     date: 'November 2026',
-    isLatest: true,
+    isLatest: false,
     title: 'Package Migration to com.reel_library.app, Security Hardening & Zero-Installer Heuristics',
     summary: 'Official transition to com.reel_library.app, home screen Groq API setup guide with direct settings routing, removal of REQUEST_INSTALL_PACKAGES for zero Play Protect false positives, strict TLS network security, triple APK signature schemes (v1, v2, v3), and SHA-256 integrity verification.',
     categories: [

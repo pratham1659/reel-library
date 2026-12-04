@@ -15,8 +15,8 @@ import {
 
 export const SecuritySection: React.FC = () => {
   const [copied, setCopied] = useState(false)
-  const sha256Hash = '17225c02bff6f11841734accf55ae5c6941a6c5c6878b43389cce6a71f2420c7'
-  const verifyCommand = `sha256sum ReelLibrary-release-v1.2.5.apk`
+  const sha256Hash = '5fb3cb20efa1d2b2101a19cc90a3bd3c536a9020c77645b8814dfcc67c6caf6f'
+  const verifyCommand = `sha256sum ReelLibrary-release-v1.2.6.apk`
 
   const handleCopy = () => {
     navigator.clipboard.writeText(sha256Hash)
@@ -130,7 +130,7 @@ export const SecuritySection: React.FC = () => {
                 Cryptographic Integrity Verification
               </h3>
               <span className="text-[10px] font-mono px-2 py-0.5 rounded bg-pink-500/10 text-pink-300 border border-pink-500/20 ml-auto">
-                v1.2.5
+                v1.2.6
               </span>
             </div>
             <p className="text-xs text-neutral-400 mb-4 leading-relaxed">
@@ -167,7 +167,7 @@ export const SecuritySection: React.FC = () => {
           <div className="mt-4 pt-3 border-t border-white/[0.05] flex items-center justify-between text-[11px] text-neutral-500">
             <span>Also published in <code className="text-pink-400/90 font-mono">SHA256SUMS.txt</code> on GitHub</span>
             <a 
-              href="https://github.com/pratham1659/reel-library/releases/tag/v1.2.5" 
+              href="https://github.com/pratham1659/reel-library/releases/tag/v1.2.6" 
               target="_blank" 
               rel="noopener noreferrer" 
               className="text-pink-400 hover:text-pink-300 inline-flex items-center gap-1 hover:underline"
