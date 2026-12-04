@@ -16,9 +16,32 @@ export interface ReleaseNote {
 
 export const releaseNotesData: ReleaseNote[] = [
   {
-    version: 'v1.2.6',
+    version: 'v1.2.7',
     date: 'December 2026',
     isLatest: true,
+    title: 'True In-App APK Installation & Permission Auto-Resume',
+    summary: 'Restores true 1-tap in-app updates after downloading an APK in Settings: declares REQUEST_INSTALL_PACKAGES, checks Install Unknown Apps permission, guides the user directly to the system toggle if needed, and automatically launches the Android package installer upon returning.',
+    categories: [
+      {
+        category: 'In-App Software Updates',
+        badgeColor: 'bg-emerald-500/10 text-emerald-300 border-emerald-500/30',
+        items: [
+          {
+            title: 'True In-App "Install Now" Flow',
+            description: 'Restored REQUEST_INSTALL_PACKAGES and added UpdateManager.canRequestPackageInstalls() verification so tapping "Install Now" launches the Android package installer directly instead of silently closing.'
+          },
+          {
+            title: 'Automatic Install Resume After Permission Grant',
+            description: 'If "Install unknown apps" is not yet enabled, the app opens Android Settings directly and automatically starts installing the downloaded APK as soon as you return.'
+          }
+        ]
+      }
+    ]
+  },
+  {
+    version: 'v1.2.6',
+    date: 'December 2026',
+    isLatest: false,
     title: 'Unified Tag + Content Search, Content Category & Filter, Sticky Date Header & 7-Day Auto-Cleanup',
     summary: 'Search now matches tags and content text simultaneously across the main vault and sidebar, introduces the new Content badge/filter with AI detection and manual toggle, pins the Home Screen date and Select/Delete header while scrolling, fixes tag input keyboard/system overlap, and automatically purges empty unsupported reels after 7 days.',
     categories: [
