@@ -1,6 +1,6 @@
 # Reel Library 📱⚡
 
-[![Release](https://img.shields.io/badge/Release-v1.2.6-orange.svg)](https://github.com/pratham1659/reel-library/releases/tag/v1.2.6)
+[![Release](https://img.shields.io/badge/Release-v1.2.7-orange.svg)](https://github.com/pratham1659/reel-library/releases/tag/v1.2.7)
 [![Android](https://img.shields.io/badge/Platform-Android_8.0+_(API_26--36)-3DDC84?logo=android&logoColor=white)](https://developer.android.com)
 [![iOS](https://img.shields.io/badge/Platform-iOS_17.0+-000000?logo=apple&logoColor=white)](https://developer.apple.com/ios/)
 [![iPadOS](https://img.shields.io/badge/Platform-iPadOS_17.0+-000000?logo=apple&logoColor=white)](https://developer.apple.com/ipados/)
@@ -20,7 +20,7 @@ A modern, open-source native Android & iOS mobile application built with Kotlin,
 
 Get the latest signed APK directly from the [Releases](https://github.com/pratham1659/reel-library/releases) tab.
 
-- **Direct Download**: [`ReelLibrary-release-v1.2.6.apk`](https://github.com/pratham1659/reel-library/releases/download/v1.2.6/ReelLibrary-release-v1.2.6.apk)
+- **Direct Download**: [`ReelLibrary-release-v1.2.7.apk`](https://github.com/pratham1659/reel-library/releases/download/v1.2.7/ReelLibrary-release-v1.2.7.apk)
 - **Official Website**: [https://reel-library.web.app](https://reel-library.web.app)
 
 ### Verification (SHA-256 Checksum)
@@ -28,12 +28,12 @@ Get the latest signed APK directly from the [Releases](https://github.com/pratha
 To ensure the downloaded APK has not been tampered with and matches the official build:
 
 ```bash
-sha256sum ReelLibrary-release-v1.2.6.apk
+sha256sum ReelLibrary-release-v1.2.7.apk
 ```
 
-**Official Release v1.2.6 SHA-256 Hash**:
+**Official Release v1.2.7 SHA-256 Hash**:
 ```text
-5fb3cb20efa1d2b2101a19cc90a3bd3c536a9020c77645b8814dfcc67c6caf6f  ReelLibrary-release-v1.2.6.apk
+ff67c0531a8420de868a16afa131a91eb418042148cb3047cf73028cbf99f672  ReelLibrary-release-v1.2.7.apk
 ```
 
 Every GitHub release also includes an attached `SHA256SUMS.txt` file so you can verify integrity automatically:
@@ -52,10 +52,11 @@ This application is distributed independently outside the Google Play Store. To 
 | `INTERNET` | API requests | Syncing data with external endpoints (Groq LPU, OpenAI, Claude, or custom self-hosted endpoints) and extracting reel audio streams. |
 | `POST_NOTIFICATIONS` | Local notifications | Alerting users when background audio transcription and executive briefing generation are complete. |
 | `ACCESS_NETWORK_STATE` | Network monitoring | Checking whether Wi-Fi or cellular data is active before triggering background network jobs or Google Drive backups. |
+| `REQUEST_INSTALL_PACKAGES` | In-app updates | Allowing Android's system package installer to launch user-confirmed APK updates downloaded directly from official GitHub Releases. |
 
 - **Zero Analytics / Trackers**: No user telemetry, ad frameworks, crash loggers, or third-party trackers are bundled.
 - **On-Device First**: All processing, transcripts, SQLite database, and stored credentials remain local on your device.
-- **Zero High-Heuristic Installer Permissions**: `QUERY_ALL_PACKAGES`, `REQUEST_INSTALL_PACKAGES`, `SYSTEM_ALERT_WINDOW`, and `BIND_ACCESSIBILITY_SERVICE` are completely absent. In-app update checks redirect directly to GitHub Releases in the browser to eliminate heuristic flags.
+- **Zero Broad Device Permissions**: `QUERY_ALL_PACKAGES`, `SYSTEM_ALERT_WINDOW`, and `BIND_ACCESSIBILITY_SERVICE` are completely absent. `REQUEST_INSTALL_PACKAGES` is used solely for user-initiated in-app updates from GitHub Releases.
 - **Targeted `<queries>` Intent Filters**: Package queries are strictly constrained to `com.instagram.android` (for 1-tap reel deep linking), HTTPS web browsers, and mail clients.
 - **Strict TLS Only (`usesCleartextTraffic="false"`)**: Enforced at the OS layer via `network_security_config.xml`. All unencrypted HTTP traffic is rejected.
 - **Stripped Production Bytecode**: All `android.util.Log` calls (v, d, i, w, e, println) are completely stripped in R8 release builds.
@@ -95,7 +96,7 @@ cd reel-library
    ```bash
    ./gradlew assembleRelease
    ```
-   The compiled APK will be output to `app/build/outputs/apk/release/ReelLibrary-release-v1.2.6.apk`.
+   The compiled APK will be output to `app/build/outputs/apk/release/ReelLibrary-release-v1.2.7.apk`.
 
 ### iOS & iPadOS Build
 1. **Prerequisites**: macOS 14.0+, Xcode 15.0+ or 16.0+ (Swift 6.0), and XcodeGen (`brew install xcodegen`).
@@ -169,8 +170,8 @@ flowchart TD
 
 | Platform | Target Artifact | Location | Packaging & Signing Scheme |
 | :--- | :--- | :--- | :--- |
-| **Android** | `ReelLibrary-release-v1.2.6.apk` | GitHub release v1.2.6 | APK Signature Scheme v1 + v2 + v3 |
-| **iOS / iPadOS** | `ReelLibrary-v1.2.6.ipa` | GitHub release v1.2.6 | Apple Development (registered devices) |
+| **Android** | `ReelLibrary-release-v1.2.7.apk` | GitHub release v1.2.7 | APK Signature Scheme v1 + v2 + v3 |
+| **iOS / iPadOS** | `ReelLibrary-v1.2.7.ipa` | GitHub release v1.2.7 | Apple Development (registered devices) |
 
 ---
 

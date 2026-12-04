@@ -103,6 +103,7 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -110,6 +111,9 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -522,10 +526,32 @@ private fun SoftwareUpdateDialog(
     colors: NeumorphicColors
 ) {
     val context = LocalContext.current
+    val lifecycleOwner = LocalLifecycleOwner.current
     val scope = rememberCoroutineScope()
     var updateState by remember { mutableStateOf<UpdateDialogState>(UpdateDialogState.Idle) }
     var userConfirmedUpdate by remember { mutableStateOf(false) }
     var lastCheckedText by remember { mutableStateOf("Just now") }
+    var pendingInstallAfterPermission by remember { mutableStateOf(false) }
+
+    DisposableEffect(lifecycleOwner, updateState) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME && pendingInstallAfterPermission) {
+                val downloaded = updateState as? UpdateDialogState.Downloaded
+                if (downloaded != null && UpdateManager.canRequestPackageInstalls(context)) {
+                    pendingInstallAfterPermission = false
+                    UpdateManager.installApk(
+                        context = context,
+                        apkFile = downloaded.apkFile,
+                        fallbackUrl = downloaded.updateInfo?.apkUrl
+                    )
+                }
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose {
+            lifecycleOwner.lifecycle.removeObserver(observer)
+        }
+    }
 
     fun formatSize(bytes: Long): String {
         if (bytes <= 0) return "0 MB"
@@ -1090,17 +1116,27 @@ private fun SoftwareUpdateDialog(
                             is UpdateDialogState.Downloaded -> {
                                 NeumorphicButton(
                                     onClick = {
+                                        val needsPermission = !UpdateManager.canRequestPackageInstalls(context)
                                         val installed = UpdateManager.installApk(
                                             context = context,
                                             apkFile = state.apkFile,
                                             fallbackUrl = state.updateInfo?.apkUrl
                                         )
                                         if (!installed) {
-                                            android.widget.Toast.makeText(
-                                                context,
-                                                "Opening GitHub Releases to download update",
-                                                android.widget.Toast.LENGTH_SHORT
-                                            ).show()
+                                            if (needsPermission) {
+                                                pendingInstallAfterPermission = true
+                                                Toast.makeText(
+                                                    context,
+                                                    "Allow 'Install unknown apps' to install the update",
+                                                    Toast.LENGTH_LONG
+                                                ).show()
+                                            } else {
+                                                Toast.makeText(
+                                                    context,
+                                                    "Opening GitHub Releases to download update",
+                                                    Toast.LENGTH_SHORT
+                                                ).show()
+                                            }
                                         }
                                     },
                                     colors = colors,
