@@ -10,9 +10,9 @@ import kotlinx.coroutines.sync.withLock
  */
 object ApiRateLimiter {
 
-    const val DEFAULT_MIN_INTERVAL_MS = 2_500L
-    const val MIN_RETRY_DELAY_MS = 2_000L
-    const val MAX_INLINE_RETRY_DELAY_MS = 35_000L
+    const val DEFAULT_MIN_INTERVAL_MS = 1_000L
+    const val MIN_RETRY_DELAY_MS = 1_500L
+    const val MAX_INLINE_RETRY_DELAY_MS = 8_000L
 
     private val paceMutex = Mutex()
     @Volatile
@@ -110,5 +110,37 @@ object ApiRateLimiter {
             lower.contains("daily limit") ||
             lower.contains("daily quota") ||
             lower.contains("insufficient_quota")
+    }
+
+    /**
+     * Detects transient connectivity/DNS/timeout errors so WorkManager retries
+     * automatically once the phone has stable internet instead of failing permanently.
+     */
+    fun isTransientNetworkError(error: Throwable?): Boolean {
+        if (error == null) return false
+        if (error is java.net.UnknownHostException ||
+            error is java.net.SocketTimeoutException ||
+            error is java.net.ConnectException ||
+            error is java.net.NoRouteToHostException ||
+            error is java.io.InterruptedIOException
+        ) {
+            return true
+        }
+        return isTransientNetworkMessage(error.message) || isTransientNetworkError(error.cause)
+    }
+
+    fun isTransientNetworkMessage(message: String?): Boolean {
+        if (message.isNullOrBlank()) return false
+        val lower = message.lowercase()
+        return lower.contains("unable to resolve host") ||
+            lower.contains("no address associated with hostname") ||
+            lower.contains("failed to connect") ||
+            lower.contains("network is unreachable") ||
+            lower.contains("software caused connection abort") ||
+            lower.contains("connection reset") ||
+            lower.contains("timed out") ||
+            lower.contains("timeout") ||
+            lower.contains("unexpected end of stream") ||
+            lower.contains("eofexception")
     }
 }

@@ -3187,7 +3187,7 @@ fun RecallReelGridCard(
                     }
                 }
 
-                // Play icon overlay or Selection Checkmark
+                // Play icon overlay or Selection Checkmark (only show circle in selection mode!)
                 if (!isSelectionMode && !reel.thumbnailUrl.isNullOrBlank()) {
                     Box(
                         modifier = Modifier
@@ -3204,7 +3204,7 @@ fun RecallReelGridCard(
                             modifier = Modifier.size(18.dp)
                         )
                     }
-                } else {
+                } else if (isSelectionMode) {
                     Box(
                         modifier = Modifier
                             .align(Alignment.TopStart)

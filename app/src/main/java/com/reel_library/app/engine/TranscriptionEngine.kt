@@ -143,6 +143,8 @@ class GroqWhisperEngine(
                 }
             }
             Result.failure(lastError ?: Exception("Groq Transcription failed."))
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
         } catch (e: Exception) {
             Result.failure(e)
         }
@@ -232,6 +234,8 @@ class OpenAIWhisperEngine(
 
                 Result.success(text)
             }
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
         } catch (e: Exception) {
             Result.failure(e)
         }

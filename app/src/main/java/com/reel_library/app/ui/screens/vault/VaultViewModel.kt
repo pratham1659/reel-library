@@ -121,6 +121,7 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
             cleanupExpiredNoContentReels()
             seedFoldersAndBackfillReels()
             ensureContentTagsForExistingReels()
+            recoverCancelledAndOfflineFailedReels()
             // Do NOT auto-fire cloud AI reprocessing on every app launch;
             // it wastes free-tier API quota. Users can trigger Retry/Reprocess manually.
         }
@@ -784,22 +785,42 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    /**
+     * Automatically re-queues reels that previously failed solely due to
+     * cancelled coroutines or temporary DNS/offline errors (does NOT touch API quota/key failures).
+     */
+    private suspend fun recoverCancelledAndOfflineFailedReels() {
+        try {
+            val allReels = dao.getAllReelsSync()
+            val recoverable = allReels.filter { reel ->
+                if (reel.status != IngestionStatus.FAILED) return@filter false
+                val msg = reel.errorMessage.orEmpty()
+                msg.contains("Job was cancelled", ignoreCase = true) ||
+                    com.reel_library.app.engine.ApiRateLimiter.isTransientNetworkMessage(msg)
+            }
+            for (reel in recoverable) {
+                dao.updateStatus(reel.id, IngestionStatus.QUEUED, "Retrying automatically...")
+                ReelIngestWorker.enqueue(
+                    context = getApplication(),
+                    reelId = reel.id,
+                    canonicalUrl = reel.canonicalUrl,
+                    shortcode = reel.shortcode,
+                    replaceExisting = false
+                )
+            }
+        } catch (e: Exception) {
+            android.util.Log.e("ReelLibrary", "recoverCancelledAndOfflineFailedReels error", e)
+        }
+    }
+
     fun retryReel(reel: ReelEntity) {
         viewModelScope.launch {
             dao.updateStatus(reel.id, IngestionStatus.QUEUED, null)
-            val workRequest = androidx.work.OneTimeWorkRequestBuilder<ReelIngestWorker>()
-                .setInputData(
-                    androidx.work.workDataOf(
-                        ReelIngestWorker.KEY_REEL_ID to reel.id,
-                        ReelIngestWorker.KEY_CANONICAL_URL to reel.canonicalUrl
-                    )
-                )
-                .build()
-
-            androidx.work.WorkManager.getInstance(getApplication()).enqueueUniqueWork(
-                "ingest_${reel.shortcode}",
-                androidx.work.ExistingWorkPolicy.REPLACE,
-                workRequest
+            ReelIngestWorker.enqueue(
+                context = getApplication(),
+                reelId = reel.id,
+                canonicalUrl = reel.canonicalUrl,
+                shortcode = reel.shortcode
             )
         }
     }
@@ -1065,6 +1086,8 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
 
                     // Strict delay between individual reel calls to respect Groq OTPM/RPM limits
                     kotlinx.coroutines.delay(com.reel_library.app.engine.ApiRateLimiter.DEFAULT_MIN_INTERVAL_MS)
+                } catch (e: kotlinx.coroutines.CancellationException) {
+                    throw e
                 } catch (e: Exception) {
                     android.util.Log.e("ReelLibrary", "reprocessReel $id error", e)
                     try {
