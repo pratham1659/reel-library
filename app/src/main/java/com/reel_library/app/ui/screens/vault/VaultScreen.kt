@@ -6,6 +6,11 @@ import android.content.Intent
 import android.net.Uri
 import android.widget.Toast
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.togetherWith
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.expandVertically
@@ -26,6 +31,7 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.offset
@@ -80,6 +86,8 @@ import androidx.compose.material.icons.filled.DateRange
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.FilterList
+import androidx.compose.material.icons.filled.Folder
+import androidx.compose.material.icons.filled.DriveFileMove
 import androidx.compose.material.icons.filled.GraphicEq
 import androidx.compose.material.icons.filled.Key
 import androidx.compose.ui.platform.LocalClipboardManager
@@ -141,11 +149,21 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
+import com.reel_library.app.data.model.FolderEntity
 import com.reel_library.app.data.model.IngestionStatus
 import com.reel_library.app.data.model.ReelCategory
 import com.reel_library.app.data.model.ReelClassifier
 import com.reel_library.app.data.model.ReelEntity
+import com.reel_library.app.data.model.TagMatchMode
+import com.reel_library.app.ui.screens.vault.components.FolderEditorDialog
+import com.reel_library.app.ui.screens.vault.components.FolderGridCard
+import com.reel_library.app.ui.screens.vault.components.FolderListCard
+import com.reel_library.app.ui.screens.vault.components.HomeViewModeSlider
+import com.reel_library.app.ui.screens.vault.components.MoveToFolderDialog
+import com.reel_library.app.ui.screens.vault.components.NewFolderCard
 import com.reel_library.app.ui.screens.vault.components.SortFilterBottomSheet
+import com.reel_library.app.ui.screens.vault.components.folderIconFor
+import com.reel_library.app.ui.screens.vault.components.parseFolderColor
 import com.reel_library.app.ui.theme.ActiveBlue
 import com.reel_library.app.ui.theme.ActiveBlueBg
 import com.reel_library.app.ui.theme.BrandRoseEnd
@@ -177,6 +195,7 @@ import kotlinx.serialization.json.Json
 
 val LocalIsDarkTheme = androidx.compose.runtime.staticCompositionLocalOf { true }
 val LocalIsApiKeyConfigured = androidx.compose.runtime.staticCompositionLocalOf { true }
+val LocalActiveProcessingIds = androidx.compose.runtime.staticCompositionLocalOf<Set<Long>> { emptySet() }
 
 @Composable
 fun VaultScreen(
@@ -200,8 +219,16 @@ fun VaultScreen(
     val groupBy by viewModel.groupBy.collectAsState()
     val viewMode by viewModel.viewMode.collectAsState()
 
-    val selectedTag by viewModel.selectedTag.collectAsState()
+    val selectedTags by viewModel.selectedTags.collectAsState()
+    val tagMatchMode by viewModel.tagMatchMode.collectAsState()
+    val selectedFolderId by viewModel.selectedFolderId.collectAsState()
     val selectedSource by viewModel.selectedSource.collectAsState()
+    val folders by viewModel.folders.collectAsState()
+    val folderCounts by viewModel.folderReelCounts.collectAsState()
+    val folderPreviewThumbnails by viewModel.folderPreviewThumbnails.collectAsState()
+    val homeFeedMode by viewModel.homeFeedMode.collectAsState()
+    val allVaultReels by viewModel.allVaultReels.collectAsState()
+    val activeProcessingIds by viewModel.activeProcessingIds.collectAsState()
 
     val preferences by viewModel.preferences.collectAsState()
     val isDarkTheme = preferences.themeMode != "OBSIDIAN_LIGHT"
@@ -218,16 +245,23 @@ fun VaultScreen(
     val isSelectionMode by viewModel.isSelectionMode.collectAsState()
     val selectedReelIds by viewModel.selectedReelIds.collectAsState()
     var showDeleteConfirmDialog by remember { mutableStateOf(false) }
+    var showBatchMoveFolderDialog by remember { mutableStateOf(false) }
+    var showFolderEditor by remember { mutableStateOf(false) }
+    var showFolderSwitcherMenu by remember { mutableStateOf(false) }
+    var folderBeingEdited by remember { mutableStateOf<FolderEntity?>(null) }
 
     val searchQuery by viewModel.searchQuery.collectAsState()
     val aiSuggestions by viewModel.aiSearchSuggestions.collectAsState()
+    val availableSearchTags by viewModel.availableSearchTags.collectAsState()
     val isAiSearchEnabled by viewModel.isAiSearchEnabled.collectAsState()
 
-    BackHandler(enabled = isSearchActive) {
-        viewModel.setSearchActive(false)
-        viewModel.onSearchQueryChange("")
+    BackHandler(enabled = selectedFolderId != null && selectedReelIdForDetail == null && !isSearchActive && !isSelectionMode) {
+        viewModel.backToFolders()
     }
-    BackHandler(enabled = isSelectionMode) {
+    BackHandler(enabled = isSearchActive && selectedReelIdForDetail == null) {
+        viewModel.setSearchActive(false)
+    }
+    BackHandler(enabled = isSelectionMode && selectedReelIdForDetail == null) {
         viewModel.clearSelection()
     }
     BackHandler(enabled = selectedReelIdForDetail != null) {
@@ -236,7 +270,8 @@ fun VaultScreen(
 
     androidx.compose.runtime.CompositionLocalProvider(
         LocalIsDarkTheme provides isDarkTheme,
-        LocalIsApiKeyConfigured provides isApiKeyConfigured
+        LocalIsApiKeyConfigured provides isApiKeyConfigured,
+        LocalActiveProcessingIds provides activeProcessingIds
     ) {
         Box(
             modifier = modifier
@@ -489,9 +524,14 @@ fun VaultScreen(
                             }
                         }
 
-                        // AI SEARCH SUGGESTIONS CHIPS (Recommends search tags when AI Search is active)
+                        // MULTI-TAG SELECTION BAR (Available in BOTH AI Search and Standard Search)
+                        val activeTagList = if (isAiSearchEnabled) {
+                            aiSuggestions.map { it.removePrefix("#") }
+                        } else {
+                            availableSearchTags
+                        }
                         AnimatedVisibility(
-                            visible = isAiSearchEnabled && aiSuggestions.isNotEmpty(),
+                            visible = activeTagList.isNotEmpty(),
                             enter = fadeIn() + expandVertically(),
                             exit = fadeOut() + shrinkVertically()
                         ) {
@@ -504,50 +544,80 @@ fun VaultScreen(
                                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                                     verticalAlignment = Alignment.CenterVertically
                                 ) {
+                                    // AI / Tags label
                                     Row(
                                         verticalAlignment = Alignment.CenterVertically,
                                         horizontalArrangement = Arrangement.spacedBy(3.dp),
-                                        modifier = Modifier.padding(end = 4.dp)
+                                        modifier = Modifier.padding(end = 2.dp)
                                     ) {
                                         Icon(
-                                            imageVector = Icons.Default.AutoAwesome,
+                                            imageVector = if (isAiSearchEnabled) Icons.Default.AutoAwesome else Icons.Default.LocalOffer,
                                             contentDescription = null,
-                                            tint = SparkleOrange,
+                                            tint = if (isAiSearchEnabled) SparkleOrange else colors.textMuted,
                                             modifier = Modifier.size(12.dp)
                                         )
                                         Text(
-                                            text = if (searchQuery.isNotBlank()) "Recommended Tags:" else "AI Suggests:",
+                                            text = if (isAiSearchEnabled) {
+                                                if (searchQuery.isNotBlank()) "AI Tags:" else "AI Suggests:"
+                                            } else {
+                                                "Tags:"
+                                            },
                                             fontSize = 11.sp,
                                             fontWeight = FontWeight.Bold,
-                                            color = SparkleOrange
+                                            color = if (isAiSearchEnabled) SparkleOrange else colors.textSecondary
                                         )
                                     }
 
-                                    aiSuggestions.forEach { suggestion ->
-                                        val clean = suggestion.removePrefix("#")
-                                        val isSelected = searchQuery.equals(clean, ignoreCase = true) || searchQuery.equals(suggestion, ignoreCase = true)
+                                    // ANY / ALL toggle chip when 2+ tags are selected
+                                    if (selectedTags.size >= 2) {
                                         Surface(
-                                            onClick = {
-                                                if (isSelected) {
-                                                    viewModel.onSearchQueryChange("")
-                                                } else {
-                                                    viewModel.onSearchQueryChange(clean)
-                                                }
-                                            },
+                                            onClick = { viewModel.toggleTagMatchMode() },
+                                            shape = RoundedCornerShape(10.dp),
+                                            color = colors.accentBg,
+                                            border = BorderStroke(1.dp, colors.accent.copy(alpha = 0.7f))
+                                        ) {
+                                            Text(
+                                                text = "Match: ${tagMatchMode.label}",
+                                                fontSize = 10.5.sp,
+                                                fontWeight = FontWeight.ExtraBold,
+                                                color = colors.accent,
+                                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                                            )
+                                        }
+                                    }
+
+                                    activeTagList.forEach { rawTag ->
+                                        val clean = rawTag.removePrefix("#")
+                                        val isSelected = selectedTags.any { it.equals(clean, ignoreCase = true) }
+                                        Surface(
+                                            onClick = { viewModel.toggleSearchTag(clean) },
                                             shape = RoundedCornerShape(12.dp),
                                             color = if (isSelected) colors.accent else colors.pillBg,
                                             border = BorderStroke(
-                                                width = 0.8.dp,
+                                                width = if (isSelected) 1.dp else 0.8.dp,
                                                 color = if (isSelected) colors.accent else colors.border
                                             )
                                         ) {
-                                            Text(
-                                                text = suggestion,
-                                                fontSize = 11.sp,
-                                                fontWeight = FontWeight.Medium,
-                                                color = if (isSelected) Color.White else colors.textPrimary,
-                                                modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp)
-                                            )
+                                            Row(
+                                                modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp),
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(3.dp)
+                                            ) {
+                                                if (isSelected) {
+                                                    Icon(
+                                                        imageVector = Icons.Default.Check,
+                                                        contentDescription = null,
+                                                        tint = Color.White,
+                                                        modifier = Modifier.size(11.dp)
+                                                    )
+                                                }
+                                                Text(
+                                                    text = "#$clean",
+                                                    fontSize = 11.sp,
+                                                    fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
+                                                    color = if (isSelected) Color.White else colors.textPrimary
+                                                )
+                                            }
                                         }
                                     }
                                 }
@@ -556,38 +626,414 @@ fun VaultScreen(
                     }
                 }
 
-                // Active search result indicator
-                if (isSearchActive && searchQuery.isNotBlank()) {
+                // Active search / multi-tag result indicator
+                val hasActiveSearchFilter = searchQuery.isNotBlank() || selectedTags.isNotEmpty()
+                if (hasActiveSearchFilter) {
                     Spacer(modifier = Modifier.height(10.dp))
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        val totalFound = groupedReels.sumOf { it.reels.size }
+                        val parts = buildList {
+                            if (searchQuery.isNotBlank()) add("\"$searchQuery\"")
+                            if (selectedTags.isNotEmpty()) {
+                                val joiner = if (tagMatchMode == TagMatchMode.ALL) " & " else " | "
+                                add(selectedTags.joinToString(joiner) { "#$it" })
+                            }
+                        }
                         Text(
-                            text = "Found $totalFound reel${if (totalFound == 1) "" else "s"} for \"$searchQuery\"",
+                            text = "Found $totalMatchingCount reel${if (totalMatchingCount == 1) "" else "s"} for ${parts.joinToString(" + ")}",
                             fontSize = 12.sp,
                             fontWeight = FontWeight.SemiBold,
-                            color = colors.accent
+                            color = colors.accent,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f).padding(end = 8.dp)
                         )
                         Text(
-                            text = "Clear filter",
+                            text = "Clear",
                             fontSize = 11.sp,
+                            fontWeight = FontWeight.SemiBold,
                             color = colors.textMuted,
-                            modifier = Modifier.clickable { viewModel.onSearchQueryChange("") }
+                            modifier = Modifier.clickable { viewModel.clearAllSearchFilters() }
                         )
                     }
                 }
 
-                Spacer(modifier = Modifier.height(12.dp))
+                // COMPACT [Folders | Reels] SLIDER DIRECTLY ABOVE "Today" HEADER
+                val showingFoldersView = homeFeedMode == HomeFeedMode.FOLDERS && !hasActiveSearchFilter
+                val activeFolder = remember(folders, selectedFolderId) {
+                    folders.firstOrNull { it.id == selectedFolderId }
+                }
 
-                // REEL FEED OR EMPTY STATE
-                if (groupedReels.isEmpty() || groupedReels.all { it.reels.isEmpty() }) {
-                    if (isSearchActive && searchQuery.isNotBlank()) {
+                Spacer(modifier = Modifier.height(10.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    HomeViewModeSlider(
+                        currentMode = if (showingFoldersView) HomeFeedMode.FOLDERS else HomeFeedMode.REELS,
+                        colors = colors,
+                        isDarkTheme = isDarkTheme,
+                        onModeChange = { viewModel.setHomeFeedMode(it) }
+                    )
+
+                    if (showingFoldersView) {
+                        Surface(
+                            shape = RoundedCornerShape(12.dp),
+                            color = colors.pillBg,
+                            border = BorderStroke(0.8.dp, colors.border),
+                            modifier = Modifier
+                                .height(32.dp)
+                                .clip(RoundedCornerShape(12.dp))
+                                .clickable {
+                                    folderBeingEdited = null
+                                    showFolderEditor = true
+                                }
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.Add,
+                                    contentDescription = "New Folder",
+                                    tint = colors.accent,
+                                    modifier = Modifier.size(14.dp)
+                                )
+                                Text(
+                                    text = "New Folder",
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = colors.textPrimary
+                                )
+                            }
+                        }
+                    } else if (activeFolder != null) {
+                        val tint = parseFolderColor(activeFolder.colorHex)
+                        Box(modifier = Modifier.padding(start = 8.dp)) {
+                            Surface(
+                                shape = RoundedCornerShape(12.dp),
+                                color = tint.copy(alpha = 0.14f),
+                                border = BorderStroke(0.8.dp, tint.copy(alpha = 0.55f)),
+                                modifier = Modifier
+                                    .height(32.dp)
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .clickable { showFolderSwitcherMenu = true }
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 9.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(5.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = folderIconFor(activeFolder.iconKey),
+                                        contentDescription = null,
+                                        tint = tint,
+                                        modifier = Modifier.size(13.dp)
+                                    )
+                                    Text(
+                                        text = activeFolder.name,
+                                        fontSize = 11.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        color = colors.textPrimary,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.widthIn(max = 120.dp)
+                                    )
+                                    Icon(
+                                        imageVector = Icons.Default.KeyboardArrowDown,
+                                        contentDescription = "Switch Folder",
+                                        tint = tint,
+                                        modifier = Modifier.size(15.dp)
+                                    )
+                                }
+                            }
+
+                            DropdownMenu(
+                                expanded = showFolderSwitcherMenu,
+                                onDismissRequest = { showFolderSwitcherMenu = false },
+                                modifier = Modifier
+                                    .widthIn(min = 210.dp, max = 260.dp)
+                                    .background(colors.surface)
+                                    .border(0.8.dp, colors.border, RoundedCornerShape(12.dp))
+                            ) {
+                                DropdownMenuItem(
+                                    text = {
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+                                                contentDescription = null,
+                                                tint = colors.accent,
+                                                modifier = Modifier.size(16.dp)
+                                            )
+                                            Text(
+                                                text = "All Folders",
+                                                color = colors.textPrimary,
+                                                fontSize = 13.sp,
+                                                fontWeight = FontWeight.SemiBold,
+                                                modifier = Modifier.weight(1f)
+                                            )
+                                            Text(
+                                                text = "${folders.size}",
+                                                color = colors.textMuted,
+                                                fontSize = 11.sp
+                                            )
+                                        }
+                                    },
+                                    onClick = {
+                                        showFolderSwitcherMenu = false
+                                        viewModel.backToFolders()
+                                    }
+                                )
+                                DropdownMenuItem(
+                                    text = {
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Default.VideoLibrary,
+                                                contentDescription = null,
+                                                tint = colors.textSecondary,
+                                                modifier = Modifier.size(16.dp)
+                                            )
+                                            Text(
+                                                text = "All Reels",
+                                                color = colors.textPrimary,
+                                                fontSize = 13.sp,
+                                                fontWeight = FontWeight.Medium,
+                                                modifier = Modifier.weight(1f)
+                                            )
+                                            Text(
+                                                text = "${allVaultReels.size}",
+                                                color = colors.textMuted,
+                                                fontSize = 11.sp
+                                            )
+                                        }
+                                    },
+                                    onClick = {
+                                        showFolderSwitcherMenu = false
+                                        viewModel.selectFolderDirect(null)
+                                    }
+                                )
+                                HorizontalDivider(color = colors.border, thickness = 0.6.dp)
+                                folders.forEach { folder ->
+                                    val isCurrent = folder.id == activeFolder.id
+                                    val fTint = parseFolderColor(folder.colorHex)
+                                    val fCount = folderCounts[folder.id] ?: 0
+                                    DropdownMenuItem(
+                                        text = {
+                                            Row(
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                            ) {
+                                                Box(
+                                                    modifier = Modifier
+                                                        .size(22.dp)
+                                                        .clip(RoundedCornerShape(6.dp))
+                                                        .background(fTint.copy(alpha = if (isCurrent) 0.28f else 0.16f)),
+                                                    contentAlignment = Alignment.Center
+                                                ) {
+                                                    Icon(
+                                                        imageVector = folderIconFor(folder.iconKey),
+                                                        contentDescription = null,
+                                                        tint = fTint,
+                                                        modifier = Modifier.size(13.dp)
+                                                    )
+                                                }
+                                                Text(
+                                                    text = folder.name,
+                                                    color = if (isCurrent) fTint else colors.textPrimary,
+                                                    fontSize = 13.sp,
+                                                    fontWeight = if (isCurrent) FontWeight.Bold else FontWeight.Medium,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis,
+                                                    modifier = Modifier.weight(1f)
+                                                )
+                                                Text(
+                                                    text = "$fCount",
+                                                    color = if (isCurrent) fTint else colors.textMuted,
+                                                    fontSize = 11.sp,
+                                                    fontWeight = if (isCurrent) FontWeight.Bold else FontWeight.Normal
+                                                )
+                                                if (isCurrent) {
+                                                    Icon(
+                                                        imageVector = Icons.Default.Check,
+                                                        contentDescription = "Current",
+                                                        tint = fTint,
+                                                        modifier = Modifier.size(14.dp)
+                                                    )
+                                                }
+                                            }
+                                        },
+                                        onClick = {
+                                            showFolderSwitcherMenu = false
+                                            viewModel.openFolder(folder.id)
+                                        }
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+
+                Spacer(modifier = Modifier.height(10.dp))
+
+                // FOLDERS VIEW OR REEL FEED OR EMPTY STATE
+                if (showingFoldersView) {
+                    val folderGridState = rememberLazyGridState(
+                        initialFirstVisibleItemIndex = viewModel.savedFolderGridScrollIndex,
+                        initialFirstVisibleItemScrollOffset = viewModel.savedFolderGridScrollOffset
+                    )
+                    val folderListState = rememberLazyListState(
+                        initialFirstVisibleItemIndex = viewModel.savedFolderListScrollIndex,
+                        initialFirstVisibleItemScrollOffset = viewModel.savedFolderListScrollOffset
+                    )
+
+                    // Ensure switching to Folders section always starts from the top when reset
+                    LaunchedEffect(viewModel.savedFolderGridScrollIndex, viewModel.savedFolderListScrollIndex) {
+                        if (viewModel.savedFolderGridScrollIndex == 0 && viewModel.savedFolderGridScrollOffset == 0) {
+                            folderGridState.scrollToItem(0, 0)
+                        }
+                        if (viewModel.savedFolderListScrollIndex == 0 && viewModel.savedFolderListScrollOffset == 0) {
+                            folderListState.scrollToItem(0, 0)
+                        }
+                    }
+
+                    androidx.compose.runtime.DisposableEffect(folderGridState, folderListState) {
+                        onDispose {
+                            viewModel.savedFolderGridScrollIndex = folderGridState.firstVisibleItemIndex
+                            viewModel.savedFolderGridScrollOffset = folderGridState.firstVisibleItemScrollOffset
+                            viewModel.savedFolderListScrollIndex = folderListState.firstVisibleItemIndex
+                            viewModel.savedFolderListScrollOffset = folderListState.firstVisibleItemScrollOffset
+                        }
+                    }
+
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(bottom = 8.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Text(
+                                text = "Folders",
+                                fontSize = 22.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = colors.textPrimary
+                            )
+                            Text(
+                                text = "${folders.size} • ${allVaultReels.size} reels",
+                                fontSize = 13.sp,
+                                color = colors.textMuted
+                            )
+                        }
+                    }
+
+                    when (viewMode) {
+                        ViewMode.GRID -> {
+                            LazyVerticalGrid(
+                                state = folderGridState,
+                                columns = GridCells.Fixed(2),
+                                verticalArrangement = Arrangement.spacedBy(14.dp),
+                                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                modifier = Modifier.fillMaxSize()
+                            ) {
+                                items(folders, key = { it.id }) { folder ->
+                                    FolderGridCard(
+                                        folder = folder,
+                                        reelCount = folderCounts[folder.id] ?: 0,
+                                        previewThumbnails = folderPreviewThumbnails[folder.id].orEmpty(),
+                                        colors = colors,
+                                        onClick = { viewModel.openFolder(folder.id) },
+                                        onLongClick = {
+                                            folderBeingEdited = folder
+                                            showFolderEditor = true
+                                        }
+                                    )
+                                }
+                                item {
+                                    NewFolderCard(
+                                        colors = colors,
+                                        onClick = {
+                                            folderBeingEdited = null
+                                            showFolderEditor = true
+                                        }
+                                    )
+                                }
+                                item(span = { GridItemSpan(2) }) {
+                                    Spacer(modifier = Modifier.height(100.dp))
+                                }
+                            }
+                        }
+                        ViewMode.LIST -> {
+                            LazyColumn(
+                                state = folderListState,
+                                verticalArrangement = Arrangement.spacedBy(14.dp),
+                                modifier = Modifier.fillMaxSize()
+                            ) {
+                                items(folders, key = { it.id }) { folder ->
+                                    FolderListCard(
+                                        folder = folder,
+                                        reelCount = folderCounts[folder.id] ?: 0,
+                                        previewThumbnails = folderPreviewThumbnails[folder.id].orEmpty(),
+                                        colors = colors,
+                                        onClick = { viewModel.openFolder(folder.id) },
+                                        onLongClick = {
+                                            folderBeingEdited = folder
+                                            showFolderEditor = true
+                                        }
+                                    )
+                                }
+                                item {
+                                    Spacer(modifier = Modifier.height(100.dp))
+                                }
+                            }
+                        }
+                    }
+                } else if (groupedReels.isEmpty() || groupedReels.all { it.reels.isEmpty() }) {
+                    val emptySwipeThresholdPx = with(LocalDensity.current) { 80.dp.toPx() }
+                    val emptyFolderIdx = remember(folders, activeFolder?.id) {
+                        if (activeFolder == null) -1 else folders.indexOfFirst { it.id == activeFolder.id }
+                    }
+                    val emptySwipeMod = if (activeFolder != null && folders.size > 1 && !hasActiveSearchFilter) {
+                        Modifier.pointerInput(activeFolder.id, folders) {
+                            var totalDrag = 0f
+                            detectHorizontalDragGestures(
+                                onDragStart = { totalDrag = 0f },
+                                onDragCancel = { totalDrag = 0f },
+                                onHorizontalDrag = { _, dragAmount -> totalDrag += dragAmount },
+                                onDragEnd = {
+                                    if (totalDrag <= -emptySwipeThresholdPx) {
+                                        val nextIdx = (emptyFolderIdx + 1) % folders.size
+                                        viewModel.openFolder(folders[nextIdx].id)
+                                    } else if (totalDrag >= emptySwipeThresholdPx) {
+                                        val prevIdx = (emptyFolderIdx - 1 + folders.size) % folders.size
+                                        viewModel.openFolder(folders[prevIdx].id)
+                                    }
+                                    totalDrag = 0f
+                                }
+                            )
+                        }
+                    } else {
+                        Modifier
+                    }
+                    if (hasActiveSearchFilter || activeFolder != null) {
                         Box(
                             modifier = Modifier
                                 .fillMaxSize()
+                                .then(emptySwipeMod)
                                 .padding(top = 40.dp),
                             contentAlignment = Alignment.TopCenter
                         ) {
@@ -603,20 +1049,28 @@ fun VaultScreen(
                                     contentAlignment = Alignment.Center
                                 ) {
                                     Icon(
-                                        imageVector = Icons.Default.SearchOff,
+                                        imageVector = if (hasActiveSearchFilter) Icons.Default.SearchOff else Icons.Default.Folder,
                                         contentDescription = null,
                                         tint = colors.textMuted,
                                         modifier = Modifier.size(30.dp)
                                     )
                                 }
                                 Text(
-                                    text = "No reels match \"$searchQuery\"",
+                                    text = if (hasActiveSearchFilter) {
+                                        "No matching reels found"
+                                    } else {
+                                        "No reels in ${activeFolder?.name ?: "this folder"} yet"
+                                    },
                                     fontSize = 15.sp,
                                     fontWeight = FontWeight.SemiBold,
                                     color = colors.textPrimary
                                 )
                                 Text(
-                                    text = "Search by tags, summary, caption, creator, or tap an AI suggestion above",
+                                    text = if (hasActiveSearchFilter) {
+                                        "Try switching Match ANY/ALL, removing a tag, or clearing filters"
+                                    } else {
+                                        "Share reels or move existing reels into this folder"
+                                    },
                                     fontSize = 12.sp,
                                     color = colors.textMuted,
                                     textAlign = TextAlign.Center,
@@ -635,8 +1089,24 @@ fun VaultScreen(
                     val nonEmptyGroups = remember(groupedReels) { groupedReels.filter { it.reels.isNotEmpty() } }
                     val allReelIds = remember(nonEmptyGroups) { nonEmptyGroups.flatMap { it.reels }.map { it.id } }
 
-                    val gridState = rememberLazyGridState()
-                    val listState = rememberLazyListState()
+                    // Restore exact scroll positions saved in ViewModel when returning from Detail screen
+                    val gridState = rememberLazyGridState(
+                        initialFirstVisibleItemIndex = viewModel.savedGridScrollIndex,
+                        initialFirstVisibleItemScrollOffset = viewModel.savedGridScrollOffset
+                    )
+                    val listState = rememberLazyListState(
+                        initialFirstVisibleItemIndex = viewModel.savedListScrollIndex,
+                        initialFirstVisibleItemScrollOffset = viewModel.savedListScrollOffset
+                    )
+
+                    androidx.compose.runtime.DisposableEffect(gridState, listState) {
+                        onDispose {
+                            viewModel.savedGridScrollIndex = gridState.firstVisibleItemIndex
+                            viewModel.savedGridScrollOffset = gridState.firstVisibleItemScrollOffset
+                            viewModel.savedListScrollIndex = listState.firstVisibleItemIndex
+                            viewModel.savedListScrollOffset = listState.firstVisibleItemScrollOffset
+                        }
+                    }
 
                     val groupStartIndices = remember(nonEmptyGroups) {
                         val starts = IntArray(nonEmptyGroups.size)
@@ -691,7 +1161,7 @@ fun VaultScreen(
                         }
                     }
 
-                    // Static pinned header displaying the current visible date section and Select/Delete controls
+                    // Static pinned header displaying the current visible date section and Select/Move/Delete controls
                     activeGroup?.let { currentHeaderGroup ->
                         DateSectionHeader(
                             primary = currentHeaderGroup.primaryHeader,
@@ -703,11 +1173,43 @@ fun VaultScreen(
                             totalCount = allReelIds.size,
                             onToggleSelectionMode = { viewModel.toggleSelectionMode() },
                             onSelectAll = { viewModel.selectAllReels(allReelIds) },
+                            onMoveSelected = { showBatchMoveFolderDialog = true },
                             onDeleteSelected = { showDeleteConfirmDialog = true }
                         )
                         Spacer(modifier = Modifier.height(6.dp))
                     }
 
+                    // Horizontal swipe between folders when viewing a folder (no conflict with sidebar drawer)
+                    val swipeThresholdPx = with(LocalDensity.current) { 80.dp.toPx() }
+                    val currentFolderIndex = remember(folders, activeFolder?.id) {
+                        if (activeFolder == null) -1 else folders.indexOfFirst { it.id == activeFolder.id }
+                    }
+                    val folderSwipeModifier = if (activeFolder != null && folders.size > 1 && !isSelectionMode) {
+                        Modifier.pointerInput(activeFolder.id, folders) {
+                            var totalDrag = 0f
+                            detectHorizontalDragGestures(
+                                onDragStart = { totalDrag = 0f },
+                                onDragCancel = { totalDrag = 0f },
+                                onHorizontalDrag = { _, dragAmount ->
+                                    totalDrag += dragAmount
+                                },
+                                onDragEnd = {
+                                    if (totalDrag <= -swipeThresholdPx) {
+                                        val nextIdx = (currentFolderIndex + 1) % folders.size
+                                        viewModel.openFolder(folders[nextIdx].id)
+                                    } else if (totalDrag >= swipeThresholdPx) {
+                                        val prevIdx = (currentFolderIndex - 1 + folders.size) % folders.size
+                                        viewModel.openFolder(folders[prevIdx].id)
+                                    }
+                                    totalDrag = 0f
+                                }
+                            )
+                        }
+                    } else {
+                        Modifier
+                    }
+
+                    Box(modifier = Modifier.fillMaxSize().then(folderSwipeModifier)) {
                     when (viewMode) {
                             ViewMode.GRID -> {
                                 LazyVerticalGrid(
@@ -911,6 +1413,7 @@ fun VaultScreen(
                             }
                         }
                     }
+                    }
                 }
             }
         }
@@ -1000,6 +1503,56 @@ fun VaultScreen(
                 onRetryTranscription = { viewModel.reprocessReel(reel.id) }
             )
         }
+
+        // CREATE / EDIT FOLDER DIALOG
+        if (showFolderEditor) {
+            FolderEditorDialog(
+                initialFolder = folderBeingEdited,
+                colors = colors,
+                isDarkTheme = isDarkTheme,
+                onDismiss = {
+                    showFolderEditor = false
+                    folderBeingEdited = null
+                },
+                onSave = { name, iconKey, colorHex, tags, isContentFolder ->
+                    val existing = folderBeingEdited
+                    if (existing == null) {
+                        viewModel.createFolder(name, iconKey, colorHex, tags, isContentFolder)
+                    } else {
+                        viewModel.updateFolder(existing, name, iconKey, colorHex, tags, isContentFolder)
+                    }
+                    showFolderEditor = false
+                    folderBeingEdited = null
+                },
+                onDelete = { folder ->
+                    viewModel.deleteFolder(folder)
+                    showFolderEditor = false
+                    folderBeingEdited = null
+                    Toast.makeText(context, "Deleted folder \"${folder.name}\"", Toast.LENGTH_SHORT).show()
+                }
+            )
+        }
+
+        // BATCH MOVE SELECTED REELS TO FOLDER DIALOG
+        if (showBatchMoveFolderDialog && selectedReelIds.isNotEmpty()) {
+            MoveToFolderDialog(
+                title = "Move ${selectedReelIds.size} Reel${if (selectedReelIds.size == 1) "" else "s"}",
+                folders = folders,
+                folderCounts = folderCounts,
+                currentFolderId = selectedFolderId,
+                colors = colors,
+                onSelectFolder = { targetId ->
+                    viewModel.moveSelectedReelsToFolder(targetId)
+                    val targetName = folders.firstOrNull { it.id == targetId }?.name ?: "folder"
+                    Toast.makeText(context, "Moved to $targetName", Toast.LENGTH_SHORT).show()
+                },
+                onCreateNewFolder = {
+                    folderBeingEdited = null
+                    showFolderEditor = true
+                },
+                onDismiss = { showBatchMoveFolderDialog = false }
+            )
+        }
     }
 }
 }
@@ -1015,6 +1568,7 @@ fun DateSectionHeader(
     totalCount: Int = 0,
     onToggleSelectionMode: () -> Unit = {},
     onSelectAll: () -> Unit = {},
+    onMoveSelected: () -> Unit = {},
     onDeleteSelected: () -> Unit = {}
 ) {
     Row(
@@ -1061,6 +1615,35 @@ fun DateSectionHeader(
                     if (selectedCount > 0) {
                         Surface(
                             shape = RoundedCornerShape(14.dp),
+                            color = colors.accentBg,
+                            border = androidx.compose.foundation.BorderStroke(1.dp, colors.accent.copy(alpha = 0.7f)),
+                            modifier = Modifier
+                                .height(32.dp)
+                                .clip(RoundedCornerShape(14.dp))
+                                .clickable(onClick = onMoveSelected)
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 9.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.DriveFileMove,
+                                    contentDescription = "Move Selected",
+                                    tint = colors.accent,
+                                    modifier = Modifier.size(14.dp)
+                                )
+                                Text(
+                                    text = "Move",
+                                    fontSize = 11.5.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = colors.accent
+                                )
+                            }
+                        }
+
+                        Surface(
+                            shape = RoundedCornerShape(14.dp),
                             color = Color(0x35FF5252),
                             border = androidx.compose.foundation.BorderStroke(1.dp, Color(0xFFFF5252).copy(alpha = 0.7f)),
                             modifier = Modifier
@@ -1080,7 +1663,7 @@ fun DateSectionHeader(
                                     modifier = Modifier.size(14.dp)
                                 )
                                 Text(
-                                    text = "Delete ($selectedCount)",
+                                    text = "($selectedCount)",
                                     fontSize = 11.5.sp,
                                     fontWeight = FontWeight.Bold,
                                     color = Color(0xFFFF5252)
@@ -1619,7 +2202,8 @@ fun isApiNotConfiguredError(
 fun RecallStatusPill(
     reel: ReelEntity,
     isApiKeyConfigured: Boolean = LocalIsApiKeyConfigured.current,
-    isDark: Boolean = LocalIsDarkTheme.current
+    isDark: Boolean = LocalIsDarkTheme.current,
+    isProcessingOverride: Boolean = reel.id in LocalActiveProcessingIds.current
 ) {
     val category = ReelClassifier.classify(reel, isApiKeyConfigured)
     RecallStatusPill(
@@ -1630,7 +2214,8 @@ fun RecallStatusPill(
         canonicalUrl = reel.canonicalUrl,
         isContent = category == ReelCategory.CONTENT,
         isApiKeyConfigured = isApiKeyConfigured,
-        isDark = isDark
+        isDark = isDark,
+        isProcessingOverride = isProcessingOverride
     )
 }
 
@@ -1643,80 +2228,70 @@ fun RecallStatusPill(
     canonicalUrl: String? = null,
     isContent: Boolean = false,
     isApiKeyConfigured: Boolean = LocalIsApiKeyConfigured.current,
-    isDark: Boolean = LocalIsDarkTheme.current
+    isDark: Boolean = LocalIsDarkTheme.current,
+    isProcessingOverride: Boolean = false
 ) {
     val isUnsupported = isUnsupportedLink(status, canonicalUrl, errorMessage)
-    val isApiMissing = !isUnsupported && isApiNotConfiguredError(status, errorMessage, isApiKeyConfigured)
-    val isAudioUnavailable = !isUnsupported && !isContent && (status == IngestionStatus.NOT_SUPPORTED ||
-        (status == IngestionStatus.COMPLETED && !com.reel_library.app.engine.Transcripts.hasSpokenTranscript(transcript)))
+    val isApiMissing = !isUnsupported && !isProcessingOverride && isApiNotConfiguredError(status, errorMessage, isApiKeyConfigured)
+    val isProcessing = isProcessingOverride || status in listOf(
+        IngestionStatus.QUEUED,
+        IngestionStatus.EXTRACTING,
+        IngestionStatus.TRANSCRIBING,
+        IngestionStatus.SUMMARIZING
+    )
 
+    // Backend keeps AUDIO_UNAVAILABLE and CONTENT classifications for auto-routing;
+    // UI displays "Ready" for both instead of "Audio Not Available" / "Content".
     val style = if (isDark) {
-        if (isUnsupported) {
+        if (isProcessing) {
+            StatusPillStyle("Processing", Color(0xFF172554), Color(0xFF60A5FA), Color(0xFF3B82F6).copy(alpha = 0.55f))
+        } else if (isUnsupported) {
             StatusPillStyle("Not Supported Link", Color(0xFF2E1608), Color(0xFFFB923C), Color(0xFFF97316).copy(alpha = 0.4f))
         } else if (isApiMissing) {
             StatusPillStyle("API Not Set", Color(0xFF2E2008), Color(0xFFFBBF24), Color(0xFFF59E0B).copy(alpha = 0.4f))
-        } else if (isContent) {
-            StatusPillStyle("Content", Color(0xFF0D292A), Color(0xFF2DD4BF), Color(0xFF14B8A6).copy(alpha = 0.4f))
-        } else if (isAudioUnavailable) {
-            StatusPillStyle("Audio Not Available", Color(0xFF2E2008), Color(0xFFFBBF24), Color(0xFFF59E0B).copy(alpha = 0.35f))
+        } else if (status == IngestionStatus.FAILED) {
+            StatusPillStyle("Failed", Color(0xFF331418), Color(0xFFF87171), Color(0xFFEF4444).copy(alpha = 0.35f))
         } else {
-            when (status) {
-                IngestionStatus.QUEUED -> StatusPillStyle("Queued", Color(0xFF1E2230), Color(0xFF94A3B8), Color(0xFF64748B).copy(alpha = 0.35f))
-                IngestionStatus.EXTRACTING -> StatusPillStyle("Extracting", Color(0xFF0C2533), Color(0xFF38BDF8), Color(0xFF0EA5E9).copy(alpha = 0.35f))
-                IngestionStatus.TRANSCRIBING -> StatusPillStyle("Transcribing", Color(0xFF231638), Color(0xFFC084FC), Color(0xFFA855F7).copy(alpha = 0.35f))
-                IngestionStatus.SUMMARIZING -> StatusPillStyle("Summarizing", Color(0xFF2E1608), Color(0xFFFB923C), Color(0xFFF97316).copy(alpha = 0.35f))
-                IngestionStatus.COMPLETED -> StatusPillStyle("Ready", Color(0xFF102818), Color(0xFF4ADE80), Color(0xFF22C55E).copy(alpha = 0.35f))
-                IngestionStatus.FAILED -> StatusPillStyle("Failed", Color(0xFF331418), Color(0xFFF87171), Color(0xFFEF4444).copy(alpha = 0.35f))
-                IngestionStatus.NOT_SUPPORTED -> StatusPillStyle("Audio Not Available", Color(0xFF2E2008), Color(0xFFFBBF24), Color(0xFFF59E0B).copy(alpha = 0.35f))
-            }
+            StatusPillStyle("Ready", Color(0xFF102818), Color(0xFF4ADE80), Color(0xFF22C55E).copy(alpha = 0.35f))
         }
     } else {
-        // Obsidian Light theme: clean, vibrant, modern light pastel badges with crisp high-contrast text and subtle border
-        if (isUnsupported) {
+        if (isProcessing) {
+            StatusPillStyle("Processing", Color(0xFFDBEAFE), Color(0xFF1D4ED8), Color(0xFF93C5FD))
+        } else if (isUnsupported) {
             StatusPillStyle("Not Supported Link", Color(0xFFFFEDD5), Color(0xFFC2410C), Color(0xFFFED7AA))
         } else if (isApiMissing) {
             StatusPillStyle("API Not Set", Color(0xFFFEF3C7), Color(0xFFB45309), Color(0xFFFDE68A))
-        } else if (isContent) {
-            StatusPillStyle("Content", Color(0xFFCCFBF1), Color(0xFF0F766E), Color(0xFF5EEAD4))
-        } else if (isAudioUnavailable) {
-            StatusPillStyle("Audio Not Available", Color(0xFFFEF3C7), Color(0xFFB45309), Color(0xFFFDE68A))
+        } else if (status == IngestionStatus.FAILED) {
+            StatusPillStyle("Failed", Color(0xFFFEE2E2), Color(0xFFB91C1C), Color(0xFFFCA5A5))
         } else {
-            when (status) {
-                IngestionStatus.QUEUED -> StatusPillStyle("Queued", Color(0xFFF1F5F9), Color(0xFF475569), Color(0xFFCBD5E1))
-                IngestionStatus.EXTRACTING -> StatusPillStyle("Extracting", Color(0xFFE0F2FE), Color(0xFF0284C7), Color(0xFFBAE6FD))
-                IngestionStatus.TRANSCRIBING -> StatusPillStyle("Transcribing", Color(0xFFF3E8FF), Color(0xFF7E22CE), Color(0xFFD8B4FE))
-                IngestionStatus.SUMMARIZING -> StatusPillStyle("Summarizing", Color(0xFFFFEDD5), Color(0xFFC2410C), Color(0xFFFED7AA))
-                IngestionStatus.COMPLETED -> StatusPillStyle("Ready", Color(0xFFDCFCE7), Color(0xFF15803D), Color(0xFF86EFAC))
-                IngestionStatus.FAILED -> StatusPillStyle("Failed", Color(0xFFFEE2E2), Color(0xFFB91C1C), Color(0xFFFCA5A5))
-                IngestionStatus.NOT_SUPPORTED -> StatusPillStyle("Audio Not Available", Color(0xFFFEF3C7), Color(0xFFB45309), Color(0xFFFDE68A))
-            }
+            StatusPillStyle("Ready", Color(0xFFDCFCE7), Color(0xFF15803D), Color(0xFF86EFAC))
         }
     }
 
     Surface(
-        shape = RoundedCornerShape(3.dp),
+        shape = RoundedCornerShape(4.dp),
         color = style.bg,
-        border = androidx.compose.foundation.BorderStroke(0.5.dp, style.border),
-        modifier = Modifier.height(13.dp)
+        border = androidx.compose.foundation.BorderStroke(0.6.dp, style.border),
+        modifier = Modifier.height(17.dp)
     ) {
         Row(
-            modifier = Modifier.padding(horizontal = 3.5.dp),
+            modifier = Modifier.padding(horizontal = 5.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(1.5.dp)
+            horizontalArrangement = Arrangement.spacedBy(3.dp)
         ) {
-            if (status in listOf(IngestionStatus.EXTRACTING, IngestionStatus.TRANSCRIBING, IngestionStatus.SUMMARIZING)) {
+            if (isProcessing) {
                 CircularProgressIndicator(
-                    modifier = Modifier.size(5.dp),
-                    strokeWidth = 0.8.dp,
+                    modifier = Modifier.size(7.dp),
+                    strokeWidth = 1.1.dp,
                     color = style.fg
                 )
             }
             Text(
                 text = style.label,
-                fontSize = 7.sp,
+                fontSize = 8.5.sp,
                 fontWeight = FontWeight.Bold,
                 color = style.fg,
-                lineHeight = 7.sp
+                lineHeight = 9.sp
             )
         }
     }
@@ -2463,7 +3038,7 @@ fun FullTranscriptDialog(
                                     modifier = Modifier.size(18.dp)
                                 )
                                 Text(
-                                    text = "Audio Not Available",
+                                    text = "Transcript Unavailable",
                                     fontSize = 13.5.sp,
                                     fontWeight = FontWeight.Bold,
                                     color = WarningYellow
@@ -2908,6 +3483,14 @@ fun ReelDetailScreen(
     var editingNoteText by remember(currentReel.id, showNoteDialog) { mutableStateOf(currentReel.userNotes ?: "") }
     var showRunAiConfirmDialog by remember { mutableStateOf(false) }
     var showDetailMenu by remember { mutableStateOf(false) }
+    var showMoveFolderDialog by remember { mutableStateOf(false) }
+    var showNewFolderInDetail by remember { mutableStateOf(false) }
+
+    val folders by viewModel.folders.collectAsState()
+    val folderCounts by viewModel.folderReelCounts.collectAsState()
+    val currentFolder = remember(folders, currentReel.folderId) {
+        folders.firstOrNull { it.id == currentReel.folderId }
+    }
 
     val currentCategory = ReelClassifier.classify(currentReel, isApiKeyConfigured)
     val isCurrentlyContent = currentCategory == ReelCategory.CONTENT
@@ -3032,6 +3615,31 @@ fun ReelDetailScreen(
                             .background(colors.surface)
                             .border(0.8.dp, colors.border, RoundedCornerShape(12.dp))
                     ) {
+                        DropdownMenuItem(
+                            text = {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.DriveFileMove,
+                                        contentDescription = null,
+                                        tint = colors.accent,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                    Text(
+                                        text = "Move to Folder",
+                                        color = colors.textPrimary,
+                                        fontSize = 13.sp,
+                                        fontWeight = FontWeight.Medium
+                                    )
+                                }
+                            },
+                            onClick = {
+                                showDetailMenu = false
+                                showMoveFolderDialog = true
+                            }
+                        )
                         DropdownMenuItem(
                             text = {
                                 Row(
@@ -3350,6 +3958,45 @@ fun ReelDetailScreen(
                                     fontSize = 11.5.sp,
                                     fontWeight = FontWeight.SemiBold,
                                     color = colors.textPrimary
+                                )
+                            }
+                        }
+                    }
+
+                    // Current Folder Pill (tap to move reel to another folder anytime)
+                    if (folders.isNotEmpty()) {
+                        Spacer(modifier = Modifier.height(10.dp))
+                        val folderTint = currentFolder?.let { parseFolderColor(it.colorHex) } ?: colors.textMuted
+                        Surface(
+                            onClick = { showMoveFolderDialog = true },
+                            shape = RoundedCornerShape(10.dp),
+                            color = folderTint.copy(alpha = 0.14f),
+                            border = androidx.compose.foundation.BorderStroke(0.8.dp, folderTint.copy(alpha = 0.45f))
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Icon(
+                                    imageVector = currentFolder?.let { folderIconFor(it.iconKey) } ?: Icons.Default.Folder,
+                                    contentDescription = "Folder",
+                                    tint = folderTint,
+                                    modifier = Modifier.size(14.dp)
+                                )
+                                Text(
+                                    text = currentFolder?.name ?: "Move to folder",
+                                    fontSize = 11.5.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = colors.textPrimary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                Icon(
+                                    imageVector = Icons.Default.KeyboardArrowDown,
+                                    contentDescription = "Change Folder",
+                                    tint = folderTint,
+                                    modifier = Modifier.size(14.dp)
                                 )
                             }
                         }
@@ -4163,7 +4810,7 @@ fun ReelDetailScreen(
                                         modifier = Modifier.size(15.dp)
                                     )
                                     Text(
-                                        text = if (isUnsupportedAudio) "Not Supported Link" else if (!isApiKeyConfigured) "Audio Transcription Requires API Key" else "Audio Not Available",
+                                        text = if (isUnsupportedAudio) "Not Supported Link" else if (!isApiKeyConfigured) "Audio Transcription Requires API Key" else "Transcript Unavailable",
                                         fontSize = 12.5.sp,
                                         fontWeight = FontWeight.Bold,
                                         color = if (isUnsupportedAudio) SparkleOrange else if (!isApiKeyConfigured) WarningYellow else colors.textMuted
@@ -4817,6 +5464,38 @@ fun ReelDetailScreen(
                     shape = RoundedCornerShape(20.dp)
                 )
             }
+        }
+
+        if (showMoveFolderDialog) {
+            MoveToFolderDialog(
+                title = "Move to Folder",
+                folders = folders,
+                folderCounts = folderCounts,
+                currentFolderId = currentReel.folderId,
+                colors = colors,
+                onSelectFolder = { targetId ->
+                    viewModel.moveReelToFolder(currentReel.id, targetId)
+                    val targetName = folders.firstOrNull { it.id == targetId }?.name ?: "folder"
+                    Toast.makeText(context, "Moved to $targetName", Toast.LENGTH_SHORT).show()
+                },
+                onCreateNewFolder = {
+                    showNewFolderInDetail = true
+                },
+                onDismiss = { showMoveFolderDialog = false }
+            )
+        }
+
+        if (showNewFolderInDetail) {
+            FolderEditorDialog(
+                initialFolder = null,
+                colors = colors,
+                isDarkTheme = LocalIsDarkTheme.current,
+                onDismiss = { showNewFolderInDetail = false },
+                onSave = { name, iconKey, colorHex, folderTags, isContentFolder ->
+                    viewModel.createFolder(name, iconKey, colorHex, folderTags, isContentFolder)
+                    showNewFolderInDetail = false
+                }
+            )
         }
 
         // DELETE REEL CONFIRMATION DIALOG

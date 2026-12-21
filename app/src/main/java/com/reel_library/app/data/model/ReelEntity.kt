@@ -27,7 +27,8 @@ enum class IngestionStatus {
     tableName = "reels",
     indices = [
         Index(value = ["canonicalUrl"], unique = true),
-        Index(value = ["createdAt"])
+        Index(value = ["createdAt"]),
+        Index(value = ["folderId"])
     ]
 )
 data class ReelEntity(
@@ -51,6 +52,8 @@ data class ReelEntity(
     val transcriptNote: String? = null,
     val userNotes: String? = null,
     val isContentOverride: Boolean? = null,
+    val folderId: Long? = null,
+    val isFolderManual: Boolean = false,
     val createdAt: Long = System.currentTimeMillis()
 )
 
@@ -59,11 +62,12 @@ data class ReelEntity(
  */
 @Serializable
 data class ReelLibraryExport(
-    val version: Int = 1,
+    val version: Int = 2,
     val exportDate: String,
     val exportTimestamp: Long = System.currentTimeMillis(),
     val totalReels: Int,
-    val reels: List<ReelEntity>
+    val reels: List<ReelEntity>,
+    val folders: List<FolderEntity> = emptyList()
 )
 
 /**
@@ -75,5 +79,6 @@ data class ReelSummary(
     val one_line_summary: String,
     val actionable_takeaways: List<String>,
     val tags: List<String>,
-    val is_content_only: Boolean = false
+    val is_content_only: Boolean = false,
+    val suggested_folder: String? = null
 )

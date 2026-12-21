@@ -174,14 +174,22 @@ class MainActivity : ComponentActivity() {
 
                         ModalNavigationDrawer(
                             drawerState = drawerState,
+                            gesturesEnabled = drawerState.isOpen,
                             drawerContent = {
                                 KnowledgeDrawerContent(
                                     reels = allReels,
                                     isDarkTheme = isDarkTheme,
+                                    viewModel = vaultViewModel,
                                     onSelectReel = { reel ->
                                         scope.launch { drawerState.close() }
                                         currentTab = 0
                                         vaultViewModel.selectReelForDetail(reel.id)
+                                    },
+                                    onSelectFolder = { folderId ->
+                                        scope.launch { drawerState.close() }
+                                        currentTab = 0
+                                        vaultViewModel.selectReelForDetail(null)
+                                        vaultViewModel.openFolder(folderId)
                                     },
                                     onAddReel = {
                                         showAddReelDialog = true

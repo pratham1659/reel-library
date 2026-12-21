@@ -16,9 +16,54 @@ export interface ReleaseNote {
 
 export const releaseNotesData: ReleaseNote[] = [
   {
-    version: 'v1.2.7',
+    version: 'v1.2.8',
     date: 'December 2026',
     isLatest: true,
+    title: 'Folders Home View, Quick Folder Switcher, Swipe Navigation & Multi-Tag Search',
+    summary: 'Adds curated folders with 2×2 preview cards and a compact [Folders | Reels] slider on Home, instant auto-routing for existing and newly shared reels, quick Folder Switcher dropdown plus left/right folder swiping (sidebar swipe-to-open disabled), multi-tag search with ANY/ALL matching, persistent screen state, visible Processing badges, and streamlined Ready badges.',
+    categories: [
+      {
+        category: 'Folders & Navigation',
+        badgeColor: 'bg-purple-500/10 text-purple-300 border-purple-500/30',
+        items: [
+          {
+            title: 'Home [Folders | Reels] Slider & Collage Cards',
+            description: 'Defaults to Folders view with 10 curated starter folders (including Content & Entertainment and Inbox), 2×2 recent thumbnail collages, reel counts, and full create/edit/delete support.'
+          },
+          {
+            title: 'Auto-Routing & Clean General Tags',
+            description: 'Locally auto-sorts existing reels with zero API cost, guides AI summarization to pick canonical folder tags, strictly routes Content-status reels into content folders, and supports moving reels manually anytime.'
+          },
+          {
+            title: 'Folder Switcher Dropdown & Left/Right Swipe',
+            description: 'Tap the active folder pill to jump directly to any folder, or swipe left/right between folders. Swipe-to-open on the sidebar drawer is disabled so gestures never collide.'
+          }
+        ]
+      },
+      {
+        category: 'Search, State & Status Badges',
+        badgeColor: 'bg-blue-500/10 text-blue-300 border-blue-500/30',
+        items: [
+          {
+            title: 'Multi-Tag Search with ANY / ALL Matching',
+            description: 'Select multiple tags simultaneously in both AI search and standard search with a Match: ANY / ALL toggle.'
+          },
+          {
+            title: 'Persistent Home & Drawer State',
+            description: 'Preserves search query, selected tags, folder, pagination window, and exact scroll position when opening a reel and navigating back.'
+          },
+          {
+            title: 'Processing Badges & Cleaner Ready Status',
+            description: 'Shows a visible Processing badge with spinner in the top-right corner of cards during ingestion or reprocessing, removes the Content filter chip, and displays Ready instead of Audio Not Available / Content badges in UI.'
+          }
+        ]
+      }
+    ]
+  },
+  {
+    version: 'v1.2.7',
+    date: 'December 2026',
+    isLatest: false,
     title: 'True In-App APK Installation & Permission Auto-Resume',
     summary: 'Restores true 1-tap in-app updates after downloading an APK in Settings: declares REQUEST_INSTALL_PACKAGES, checks Install Unknown Apps permission, guides the user directly to the system toggle if needed, and automatically launches the Android package installer upon returning.',
     categories: [

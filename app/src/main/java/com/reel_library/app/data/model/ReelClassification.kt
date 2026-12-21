@@ -166,12 +166,44 @@ object ReelClassifier {
 }
 
 /**
+ * Match strategy when multiple tags are selected during AI or standard search.
+ */
+enum class TagMatchMode(val label: String) {
+    ANY("ANY"),
+    ALL("ALL")
+}
+
+/**
  * Unified multi-field search matcher across tags and all reel text content.
- * Supports multi-word queries where each term can match either a tag or content text.
+ * Supports multi-word queries where each term can match either a tag or content text,
+ * plus multi-tag filtering with ANY (OR) or ALL (AND) semantics.
  */
 object ReelSearchMatcher {
 
     private val whitespaceRegex = Regex("""\s+""")
+
+    fun matchesTags(
+        reel: ReelEntity,
+        selectedTags: Set<String>,
+        mode: TagMatchMode = TagMatchMode.ANY
+    ): Boolean {
+        val cleanedSelected = selectedTags
+            .map { it.trim().removePrefix("#").lowercase() }
+            .filter { it.isNotBlank() }
+        if (cleanedSelected.isEmpty()) return true
+
+        val reelTags = ReelClassifier.decodeStringList(reel.tagsJson)
+            .map { it.trim().removePrefix("#").lowercase() }
+            .filter { it.isNotBlank() }
+        if (reelTags.isEmpty()) return false
+
+        fun matchesOneTag(target: String): Boolean = reelTags.any { it == target || it.contains(target) }
+
+        return when (mode) {
+            TagMatchMode.ANY -> cleanedSelected.any { matchesOneTag(it) }
+            TagMatchMode.ALL -> cleanedSelected.all { matchesOneTag(it) }
+        }
+    }
 
     fun matches(reel: ReelEntity, query: String): Boolean {
         val trimmed = query.trim()

@@ -4,6 +4,7 @@ import android.content.Context
 import androidx.room.Database
 import androidx.room.Room
 import androidx.room.RoomDatabase
+import com.reel_library.app.data.model.FolderEntity
 import com.reel_library.app.data.model.ReelEntity
 import com.reel_library.app.data.model.ReelFtsEntity
 import com.reel_library.app.data.model.TokenUsageEntity
@@ -12,14 +13,15 @@ import androidx.room.migration.Migration
 import androidx.sqlite.db.SupportSQLiteDatabase
 
 @Database(
-    entities = [ReelEntity::class, ReelFtsEntity::class, TokenUsageEntity::class],
-    version = 6,
+    entities = [ReelEntity::class, ReelFtsEntity::class, TokenUsageEntity::class, FolderEntity::class],
+    version = 7,
     exportSchema = false
 )
 abstract class AppDatabase : RoomDatabase() {
 
     abstract fun reelDao(): ReelDao
     abstract fun tokenUsageDao(): TokenUsageDao
+    abstract fun folderDao(): FolderDao
 
     companion object {
         @Volatile
@@ -48,6 +50,31 @@ abstract class AppDatabase : RoomDatabase() {
         private val MIGRATION_5_6 = object : Migration(5, 6) {
             override fun migrate(db: SupportSQLiteDatabase) {
                 db.execSQL("ALTER TABLE reels ADD COLUMN isContentOverride INTEGER DEFAULT NULL")
+            }
+        }
+
+        private val MIGRATION_6_7 = object : Migration(6, 7) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS folders (
+                        id INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+                        name TEXT NOT NULL,
+                        iconKey TEXT NOT NULL,
+                        colorHex TEXT NOT NULL,
+                        tagsJson TEXT NOT NULL,
+                        isContentFolder INTEGER NOT NULL DEFAULT 0,
+                        isDefault INTEGER NOT NULL DEFAULT 0,
+                        sortOrder INTEGER NOT NULL DEFAULT 0,
+                        createdAt INTEGER NOT NULL
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL("CREATE UNIQUE INDEX IF NOT EXISTS index_folders_name ON folders (name)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS index_folders_sortOrder ON folders (sortOrder)")
+                db.execSQL("ALTER TABLE reels ADD COLUMN folderId INTEGER DEFAULT NULL")
+                db.execSQL("ALTER TABLE reels ADD COLUMN isFolderManual INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("CREATE INDEX IF NOT EXISTS index_reels_folderId ON reels (folderId)")
             }
         }
 
@@ -103,7 +130,7 @@ abstract class AppDatabase : RoomDatabase() {
                     AppDatabase::class.java,
                     "reel_library.db"
                 )
-                    .addMigrations(MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6)
+                    .addMigrations(MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7)
                     .fallbackToDestructiveMigration()
                     .build()
                 INSTANCE = instance

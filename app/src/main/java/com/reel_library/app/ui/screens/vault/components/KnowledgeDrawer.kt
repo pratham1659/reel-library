@@ -7,9 +7,11 @@ import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkVertically
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -49,6 +51,7 @@ import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.FilterList
+import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.GridView
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.KeyboardArrowUp
@@ -69,6 +72,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -89,11 +93,14 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
+import com.reel_library.app.data.model.FolderEntity
 import com.reel_library.app.data.model.IngestionStatus
 import com.reel_library.app.data.model.ReelCategory
 import com.reel_library.app.data.model.ReelClassifier
 import com.reel_library.app.data.model.ReelEntity
 import com.reel_library.app.data.model.ReelSearchMatcher
+import com.reel_library.app.ui.screens.vault.HomeFeedMode
+import com.reel_library.app.ui.theme.getNeumorphicColors
 import com.reel_library.app.ui.theme.ActiveBlue
 import com.reel_library.app.ui.theme.DarkNeumorphic
 import com.reel_library.app.ui.theme.NeumorphicColors
@@ -134,44 +141,81 @@ fun isUnsupportedLinkForReel(reel: ReelEntity): Boolean =
 fun KnowledgeDrawerContent(
     reels: List<ReelEntity>,
     onSelectReel: (ReelEntity) -> Unit,
+    onSelectFolder: (Long) -> Unit = {},
     onAddReel: () -> Unit = {},
     onStartMultiSelect: () -> Unit = {},
     onToggleViewMode: () -> Unit = {},
     onReprocessAll: () -> Unit = {},
     onClose: () -> Unit,
-    isDarkTheme: Boolean = true
+    isDarkTheme: Boolean = true,
+    viewModel: com.reel_library.app.ui.screens.vault.VaultViewModel? = null
 ) {
-    var searchQuery by remember { mutableStateOf("") }
-    var isSearchExpanded by remember { mutableStateOf(false) }
-    var isFilterRowVisible by remember { mutableStateOf(true) }
-    var selectedFilter by remember { mutableStateOf(DrawerFilter.ALL) }
-    var sortOrder by remember { mutableStateOf(DrawerSortOrder.NEWEST) }
-    var isCategoryExpanded by remember { mutableStateOf(true) }
+    val activeProcessingIds = viewModel?.activeProcessingIds?.collectAsState()?.value ?: emptySet()
+    val folders = viewModel?.folders?.collectAsState()?.value ?: emptyList()
+    val folderMap = remember(folders) { folders.associateBy { it.id } }
+
+    // Use ViewModel-backed state when provided so drawer filters/search stay static across open/close & navigation
+    var localSearchQuery by remember { mutableStateOf("") }
+    var localIsSearchExpanded by remember { mutableStateOf(false) }
+    var localIsFilterRowVisible by remember { mutableStateOf(true) }
+    var localSelectedFilter by remember { mutableStateOf(DrawerFilter.ALL) }
+    var localSortOrder by remember { mutableStateOf(DrawerSortOrder.NEWEST) }
+    var localIsCategoryExpanded by remember { mutableStateOf(true) }
+    var localSectionMode by remember { mutableStateOf(HomeFeedMode.FOLDERS) }
+
+    var showDrawerFolderEditor by remember { mutableStateOf(false) }
+    var drawerFolderBeingEdited by remember { mutableStateOf<FolderEntity?>(null) }
+
+    val searchQuery = viewModel?.drawerSearchQuery?.collectAsState()?.value ?: localSearchQuery
+    val isSearchExpanded = viewModel?.drawerIsSearchExpanded?.collectAsState()?.value ?: localIsSearchExpanded
+    val isFilterRowVisible = viewModel?.drawerIsFilterRowVisible?.collectAsState()?.value ?: localIsFilterRowVisible
+    val selectedFilter = viewModel?.drawerSelectedFilter?.collectAsState()?.value ?: localSelectedFilter
+    val sortOrder = viewModel?.drawerSortOrder?.collectAsState()?.value ?: localSortOrder
+    val isCategoryExpanded = viewModel?.drawerIsCategoryExpanded?.collectAsState()?.value ?: localIsCategoryExpanded
+    val sectionMode = viewModel?.drawerSectionMode?.collectAsState()?.value ?: localSectionMode
+
+    fun setSearchQuery(value: String) {
+        if (viewModel != null) viewModel.drawerSearchQuery.value = value else localSearchQuery = value
+    }
+    fun setSearchExpanded(value: Boolean) {
+        if (viewModel != null) viewModel.drawerIsSearchExpanded.value = value else localIsSearchExpanded = value
+    }
+    fun setFilterRowVisible(value: Boolean) {
+        if (viewModel != null) viewModel.drawerIsFilterRowVisible.value = value else localIsFilterRowVisible = value
+    }
+    fun setSelectedFilter(value: DrawerFilter) {
+        if (viewModel != null) viewModel.drawerSelectedFilter.value = value else localSelectedFilter = value
+    }
+    fun setSortOrder(value: DrawerSortOrder) {
+        if (viewModel != null) viewModel.drawerSortOrder.value = value else localSortOrder = value
+    }
+    fun setCategoryExpanded(value: Boolean) {
+        if (viewModel != null) viewModel.drawerIsCategoryExpanded.value = value else localIsCategoryExpanded = value
+    }
+    fun setSectionMode(value: HomeFeedMode) {
+        if (viewModel != null) viewModel.drawerSectionMode.value = value else localSectionMode = value
+    }
+
     var showMenu by remember { mutableStateOf(false) }
 
-    // Counts for filters
+    // Counts for filters (AUDIO_UNAVAILABLE stays in backend classification; folded into Ready in UI)
     val totalCount = reels.size
 
-    val readyCount = remember(reels) {
-        reels.count { ReelClassifier.classify(it) == ReelCategory.READY }
-    }
-    val contentCount = remember(reels) {
-        reels.count { ReelClassifier.classify(it) == ReelCategory.CONTENT }
-    }
-    val audioUnavailableCount = remember(reels) {
+    val readyCount = remember(reels, activeProcessingIds) {
         reels.count {
+            if (it.id in activeProcessingIds) return@count false
             val c = ReelClassifier.classify(it)
-            c == ReelCategory.AUDIO_UNAVAILABLE || c == ReelCategory.UNSUPPORTED_LINK
+            c == ReelCategory.READY || c == ReelCategory.AUDIO_UNAVAILABLE || c == ReelCategory.CONTENT
         }
     }
-    val processingCount = remember(reels) {
-        reels.count { ReelClassifier.classify(it) == ReelCategory.PROCESSING }
+    val processingCount = remember(reels, activeProcessingIds) {
+        reels.count { it.id in activeProcessingIds || ReelClassifier.classify(it) == ReelCategory.PROCESSING }
     }
-    val apiNotSetCount = remember(reels) {
-        reels.count { ReelClassifier.classify(it) == ReelCategory.API_NOT_SET }
+    val apiNotSetCount = remember(reels, activeProcessingIds) {
+        reels.count { it.id !in activeProcessingIds && ReelClassifier.classify(it) == ReelCategory.API_NOT_SET }
     }
-    val failedCount = remember(reels) {
-        reels.count { ReelClassifier.classify(it) == ReelCategory.FAILED }
+    val failedCount = remember(reels, activeProcessingIds) {
+        reels.count { it.id !in activeProcessingIds && ReelClassifier.classify(it) == ReelCategory.FAILED }
     }
     val notesCount = remember(reels) { reels.count { !it.userNotes.isNullOrBlank() } }
 
@@ -183,7 +227,7 @@ fun KnowledgeDrawerContent(
     val textMutedColor = if (isDarkTheme) TextMuted else Color(0xFF94A3B8)
 
     // Filter and Sort Pipeline
-    val filteredReels = remember(reels, selectedFilter, searchQuery, sortOrder) {
+    val filteredReels = remember(reels, selectedFilter, searchQuery, sortOrder, activeProcessingIds) {
         var list = reels
 
         // 1. Text Search Filter (tags + all content text)
@@ -194,15 +238,30 @@ fun KnowledgeDrawerContent(
         // 2. Category / Status Filter
         list = when (selectedFilter) {
             DrawerFilter.ALL -> list
-            DrawerFilter.READY -> list.filter { ReelClassifier.classify(it) == ReelCategory.READY }
-            DrawerFilter.CONTENT -> list.filter { ReelClassifier.classify(it) == ReelCategory.CONTENT }
-            DrawerFilter.AUDIO_UNAVAILABLE -> list.filter {
+            DrawerFilter.READY -> list.filter {
+                if (it.id in activeProcessingIds) return@filter false
                 val c = ReelClassifier.classify(it)
-                c == ReelCategory.AUDIO_UNAVAILABLE || c == ReelCategory.UNSUPPORTED_LINK
+                c == ReelCategory.READY || c == ReelCategory.AUDIO_UNAVAILABLE || c == ReelCategory.CONTENT
             }
-            DrawerFilter.PROCESSING -> list.filter { ReelClassifier.classify(it) == ReelCategory.PROCESSING }
-            DrawerFilter.API_NOT_SET -> list.filter { ReelClassifier.classify(it) == ReelCategory.API_NOT_SET }
-            DrawerFilter.FAILED -> list.filter { ReelClassifier.classify(it) == ReelCategory.FAILED }
+            DrawerFilter.CONTENT -> list.filter {
+                if (it.id in activeProcessingIds) return@filter false
+                val c = ReelClassifier.classify(it)
+                c == ReelCategory.READY || c == ReelCategory.AUDIO_UNAVAILABLE || c == ReelCategory.CONTENT
+            }
+            DrawerFilter.AUDIO_UNAVAILABLE -> list.filter {
+                if (it.id in activeProcessingIds) return@filter false
+                val c = ReelClassifier.classify(it)
+                c == ReelCategory.READY || c == ReelCategory.AUDIO_UNAVAILABLE || c == ReelCategory.CONTENT
+            }
+            DrawerFilter.PROCESSING -> list.filter {
+                it.id in activeProcessingIds || ReelClassifier.classify(it) == ReelCategory.PROCESSING
+            }
+            DrawerFilter.API_NOT_SET -> list.filter {
+                it.id !in activeProcessingIds && ReelClassifier.classify(it) == ReelCategory.API_NOT_SET
+            }
+            DrawerFilter.FAILED -> list.filter {
+                it.id !in activeProcessingIds && ReelClassifier.classify(it) == ReelCategory.FAILED
+            }
             DrawerFilter.NOTES -> list.filter { !it.userNotes.isNullOrBlank() }
         }
 
@@ -251,7 +310,7 @@ fun KnowledgeDrawerContent(
                     contentDescription = "Filter",
                     active = isFilterRowVisible,
                     isDark = isDarkTheme,
-                    onClick = { isFilterRowVisible = !isFilterRowVisible }
+                    onClick = { setFilterRowVisible(!isFilterRowVisible) }
                 )
 
                 // 3. Sort Order Button
@@ -261,11 +320,13 @@ fun KnowledgeDrawerContent(
                     active = sortOrder != DrawerSortOrder.NEWEST,
                     isDark = isDarkTheme,
                     onClick = {
-                        sortOrder = when (sortOrder) {
-                            DrawerSortOrder.NEWEST -> DrawerSortOrder.OLDEST
-                            DrawerSortOrder.OLDEST -> DrawerSortOrder.TITLE
-                            DrawerSortOrder.TITLE -> DrawerSortOrder.NEWEST
-                        }
+                        setSortOrder(
+                            when (sortOrder) {
+                                DrawerSortOrder.NEWEST -> DrawerSortOrder.OLDEST
+                                DrawerSortOrder.OLDEST -> DrawerSortOrder.TITLE
+                                DrawerSortOrder.TITLE -> DrawerSortOrder.NEWEST
+                            }
+                        )
                     }
                 )
 
@@ -276,11 +337,13 @@ fun KnowledgeDrawerContent(
                     active = selectedFilter == DrawerFilter.NOTES,
                     isDark = isDarkTheme,
                     onClick = {
-                        selectedFilter = if (selectedFilter == DrawerFilter.NOTES) {
-                            DrawerFilter.ALL
-                        } else {
-                            DrawerFilter.NOTES
-                        }
+                        setSelectedFilter(
+                            if (selectedFilter == DrawerFilter.NOTES) {
+                                DrawerFilter.ALL
+                            } else {
+                                DrawerFilter.NOTES
+                            }
+                        )
                     }
                 )
 
@@ -291,8 +354,8 @@ fun KnowledgeDrawerContent(
                     active = isSearchExpanded,
                     isDark = isDarkTheme,
                     onClick = {
-                        isSearchExpanded = !isSearchExpanded
-                        if (!isSearchExpanded) searchQuery = ""
+                        setSearchExpanded(!isSearchExpanded)
+                        if (isSearchExpanded) setSearchQuery("")
                     }
                 )
             }
@@ -336,7 +399,7 @@ fun KnowledgeDrawerContent(
                                 }
                                 BasicTextField(
                                     value = searchQuery,
-                                    onValueChange = { searchQuery = it },
+                                    onValueChange = { setSearchQuery(it) },
                                     singleLine = true,
                                     textStyle = TextStyle(
                                         color = textPrimaryColor,
@@ -348,7 +411,7 @@ fun KnowledgeDrawerContent(
                             }
                             if (searchQuery.isNotEmpty()) {
                                 IconButton(
-                                    onClick = { searchQuery = "" },
+                                    onClick = { setSearchQuery("") },
                                     modifier = Modifier.size(24.dp)
                                 ) {
                                     Icon(
@@ -384,56 +447,42 @@ fun KnowledgeDrawerContent(
                             count = totalCount,
                             selected = selectedFilter == DrawerFilter.ALL,
                             isDark = isDarkTheme,
-                            onClick = { selectedFilter = DrawerFilter.ALL }
+                            onClick = { setSelectedFilter(DrawerFilter.ALL) }
                         )
                         DrawerFilterChip(
                             label = "Ready",
                             count = readyCount,
                             selected = selectedFilter == DrawerFilter.READY,
                             isDark = isDarkTheme,
-                            onClick = { selectedFilter = DrawerFilter.READY }
-                        )
-                        DrawerFilterChip(
-                            label = "Content",
-                            count = contentCount,
-                            selected = selectedFilter == DrawerFilter.CONTENT,
-                            isDark = isDarkTheme,
-                            onClick = { selectedFilter = DrawerFilter.CONTENT }
-                        )
-                        DrawerFilterChip(
-                            label = "Audio Not Available",
-                            count = audioUnavailableCount,
-                            selected = selectedFilter == DrawerFilter.AUDIO_UNAVAILABLE,
-                            isDark = isDarkTheme,
-                            onClick = { selectedFilter = DrawerFilter.AUDIO_UNAVAILABLE }
-                        )
-                        DrawerFilterChip(
-                            label = "Processing",
-                            count = processingCount,
-                            selected = selectedFilter == DrawerFilter.PROCESSING,
-                            isDark = isDarkTheme,
-                            onClick = { selectedFilter = DrawerFilter.PROCESSING }
-                        )
-                        DrawerFilterChip(
-                            label = "API Not Set",
-                            count = apiNotSetCount,
-                            selected = selectedFilter == DrawerFilter.API_NOT_SET,
-                            isDark = isDarkTheme,
-                            onClick = { selectedFilter = DrawerFilter.API_NOT_SET }
+                            onClick = { setSelectedFilter(DrawerFilter.READY) }
                         )
                         DrawerFilterChip(
                             label = "Failed",
                             count = failedCount,
                             selected = selectedFilter == DrawerFilter.FAILED,
                             isDark = isDarkTheme,
-                            onClick = { selectedFilter = DrawerFilter.FAILED }
+                            onClick = { setSelectedFilter(DrawerFilter.FAILED) }
                         )
                         DrawerFilterChip(
                             label = "Notes",
                             count = notesCount,
                             selected = selectedFilter == DrawerFilter.NOTES,
                             isDark = isDarkTheme,
-                            onClick = { selectedFilter = DrawerFilter.NOTES }
+                            onClick = { setSelectedFilter(DrawerFilter.NOTES) }
+                        )
+                        DrawerFilterChip(
+                            label = "Processing",
+                            count = processingCount,
+                            selected = selectedFilter == DrawerFilter.PROCESSING,
+                            isDark = isDarkTheme,
+                            onClick = { setSelectedFilter(DrawerFilter.PROCESSING) }
+                        )
+                        DrawerFilterChip(
+                            label = "API Not Set",
+                            count = apiNotSetCount,
+                            selected = selectedFilter == DrawerFilter.API_NOT_SET,
+                            isDark = isDarkTheme,
+                            onClick = { setSelectedFilter(DrawerFilter.API_NOT_SET) }
                         )
                     }
                     Spacer(modifier = Modifier.height(12.dp))
@@ -441,9 +490,78 @@ fun KnowledgeDrawerContent(
             }
 
             Divider(color = dividerColor, thickness = 0.8.dp)
-            Spacer(modifier = Modifier.height(12.dp))
+            Spacer(modifier = Modifier.height(10.dp))
 
-            // CATEGORY HEADER: "Reel Library" with 3-Dot Options Button
+            // COMPACT [Folders | Reels] SLIDER (matches Home screen!)
+            val drawerColors = getNeumorphicColors(isDarkTheme)
+            val filteredFolderCounts = remember(filteredReels) {
+                filteredReels.mapNotNull { it.folderId }.groupingBy { it }.eachCount()
+            }
+            val visibleFolders = remember(folders, searchQuery, sortOrder, filteredFolderCounts) {
+                var list = if (searchQuery.isNotBlank()) {
+                    folders.filter { f ->
+                        f.name.contains(searchQuery.trim(), ignoreCase = true) ||
+                            ReelClassifier.decodeStringList(f.tagsJson).any { it.contains(searchQuery.trim().removePrefix("#"), ignoreCase = true) }
+                    }
+                } else {
+                    folders
+                }
+                when (sortOrder) {
+                    DrawerSortOrder.TITLE -> list.sortedBy { it.name.lowercase() }
+                    DrawerSortOrder.OLDEST -> list.sortedBy { it.createdAt }
+                    DrawerSortOrder.NEWEST -> list
+                }
+            }
+            val activeFilterAccent = when (selectedFilter) {
+                DrawerFilter.READY -> StatusReady
+                DrawerFilter.FAILED -> StatusError
+                DrawerFilter.NOTES -> Color(0xFFFACC15)
+                else -> ActiveBlue
+            }
+
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(bottom = 10.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                HomeViewModeSlider(
+                    currentMode = sectionMode,
+                    colors = drawerColors,
+                    isDarkTheme = isDarkTheme,
+                    onModeChange = { setSectionMode(it) }
+                )
+
+                if (sectionMode == HomeFeedMode.FOLDERS && viewModel != null) {
+                    Surface(
+                        shape = RoundedCornerShape(10.dp),
+                        color = if (isDarkTheme) Color(0xFF1B1C26) else Color(0xFFF1F5F9),
+                        border = androidx.compose.foundation.BorderStroke(
+                            0.8.dp,
+                            if (isDarkTheme) Color(0xFF2B2E3D) else Color(0xFFE2E8F0)
+                        ),
+                        modifier = Modifier
+                            .size(32.dp)
+                            .clip(RoundedCornerShape(10.dp))
+                            .clickable {
+                                drawerFolderBeingEdited = null
+                                showDrawerFolderEditor = true
+                            }
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Icon(
+                                imageVector = Icons.Default.Add,
+                                contentDescription = "New Folder",
+                                tint = ActiveBlue,
+                                modifier = Modifier.size(17.dp)
+                            )
+                        }
+                    }
+                }
+            }
+
+            // SECTION HEADER: "Folders" or "Reel Library" with 3-Dot Options Button
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -456,7 +574,7 @@ fun KnowledgeDrawerContent(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     modifier = Modifier
                         .clip(RoundedCornerShape(8.dp))
-                        .clickable { isCategoryExpanded = !isCategoryExpanded }
+                        .clickable { setCategoryExpanded(!isCategoryExpanded) }
                         .padding(vertical = 4.dp, horizontal = 2.dp)
                 ) {
                     Icon(
@@ -466,13 +584,13 @@ fun KnowledgeDrawerContent(
                         modifier = Modifier.size(18.dp)
                     )
                     Icon(
-                        imageVector = Icons.Default.VideoLibrary,
+                        imageVector = if (sectionMode == HomeFeedMode.FOLDERS) Icons.Default.Folder else Icons.Default.VideoLibrary,
                         contentDescription = null,
                         tint = ActiveBlue,
                         modifier = Modifier.size(17.dp)
                     )
                     Text(
-                        text = "Reel Library",
+                        text = if (sectionMode == HomeFeedMode.FOLDERS) "Folders" else "Reel Library",
                         fontSize = 15.sp,
                         fontWeight = FontWeight.Bold,
                         color = textPrimaryColor
@@ -486,7 +604,7 @@ fun KnowledgeDrawerContent(
                         )
                     ) {
                         Text(
-                            text = "${filteredReels.size}",
+                            text = if (sectionMode == HomeFeedMode.FOLDERS) "${visibleFolders.size}" else "${filteredReels.size}",
                             fontSize = 11.sp,
                             color = ActiveBlue,
                             fontWeight = FontWeight.Bold,
@@ -553,7 +671,7 @@ fun KnowledgeDrawerContent(
                             },
                             onClick = {
                                 showMenu = false
-                                selectedFilter = if (selectedFilter == DrawerFilter.NOTES) DrawerFilter.ALL else DrawerFilter.NOTES
+                                setSelectedFilter(if (selectedFilter == DrawerFilter.NOTES) DrawerFilter.ALL else DrawerFilter.NOTES)
                             }
                         )
                         DropdownMenuItem(
@@ -565,9 +683,9 @@ fun KnowledgeDrawerContent(
                             },
                             onClick = {
                                 showMenu = false
-                                selectedFilter = DrawerFilter.ALL
-                                searchQuery = ""
-                                sortOrder = DrawerSortOrder.NEWEST
+                                setSelectedFilter(DrawerFilter.ALL)
+                                setSearchQuery("")
+                                setSortOrder(DrawerSortOrder.NEWEST)
                             }
                         )
                     }
@@ -576,9 +694,57 @@ fun KnowledgeDrawerContent(
 
             Spacer(modifier = Modifier.height(10.dp))
 
-            // REELS IN DRAWER LIST (Optimized Neumorphic Cards)
+            // FOLDERS OR REELS LIST (Optimized Neumorphic Cards)
             if (isCategoryExpanded) {
-                if (filteredReels.isEmpty()) {
+                if (sectionMode == HomeFeedMode.FOLDERS) {
+                    if (visibleFolders.isEmpty()) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .weight(1f),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                text = if (searchQuery.isNotEmpty()) "No matching folders found" else "No folders yet",
+                                fontSize = 12.sp,
+                                color = TextMuted
+                            )
+                        }
+                    } else {
+                        val folderScrollState = rememberLazyListState()
+                        LaunchedEffect(sectionMode) {
+                            if (sectionMode == HomeFeedMode.FOLDERS) {
+                                folderScrollState.scrollToItem(0)
+                            }
+                        }
+                        LazyColumn(
+                            state = folderScrollState,
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                            contentPadding = PaddingValues(vertical = 4.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .weight(1f)
+                        ) {
+                            items(visibleFolders, key = { it.id }) { folder ->
+                                val count = filteredFolderCounts[folder.id] ?: 0
+                                val isFiltered = selectedFilter != DrawerFilter.ALL
+                                DrawerFolderRow(
+                                    folder = folder,
+                                    count = count,
+                                    countAccent = if (isFiltered && count > 0) activeFilterAccent else parseFolderColor(folder.colorHex),
+                                    isDark = isDarkTheme,
+                                    onClick = { onSelectFolder(folder.id) },
+                                    onLongClick = {
+                                        if (viewModel != null) {
+                                            drawerFolderBeingEdited = folder
+                                            showDrawerFolderEditor = true
+                                        }
+                                    }
+                                )
+                            }
+                        }
+                    }
+                } else if (filteredReels.isEmpty()) {
                     Box(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -604,9 +770,13 @@ fun KnowledgeDrawerContent(
                             .weight(1f)
                     ) {
                         items(filteredReels, key = { it.id }) { reel ->
+                            val folder = reel.folderId?.let { folderMap[it] }
                             DrawerReelCard(
                                 reel = reel,
                                 isDark = isDarkTheme,
+                                isProcessingOverride = reel.id in activeProcessingIds,
+                                folderName = folder?.name,
+                                folderColorHex = folder?.colorHex,
                                 onClick = {
                                     // Navigate directly to Reel Detail Page!
                                     onSelectReel(reel)
@@ -617,6 +787,33 @@ fun KnowledgeDrawerContent(
                 }
             } else {
                 Spacer(modifier = Modifier.weight(1f))
+            }
+
+            if (showDrawerFolderEditor && viewModel != null) {
+                FolderEditorDialog(
+                    initialFolder = drawerFolderBeingEdited,
+                    colors = drawerColors,
+                    isDarkTheme = isDarkTheme,
+                    onDismiss = {
+                        showDrawerFolderEditor = false
+                        drawerFolderBeingEdited = null
+                    },
+                    onSave = { name, iconKey, colorHex, folderTags, isContentFolder ->
+                        val existing = drawerFolderBeingEdited
+                        if (existing == null) {
+                            viewModel.createFolder(name, iconKey, colorHex, folderTags, isContentFolder)
+                        } else {
+                            viewModel.updateFolder(existing, name, iconKey, colorHex, folderTags, isContentFolder)
+                        }
+                        showDrawerFolderEditor = false
+                        drawerFolderBeingEdited = null
+                    },
+                    onDelete = { folder ->
+                        viewModel.deleteFolder(folder)
+                        showDrawerFolderEditor = false
+                        drawerFolderBeingEdited = null
+                    }
+                )
             }
 
             // Bottom drawer footer
@@ -697,9 +894,8 @@ private fun DrawerFilterChip(
         if (selected) {
             when (label) {
                 "Ready" -> Color(0xFF132819)
-                "Content" -> Color(0xFF0D292A)
-                "Audio Not Available" -> Color(0xFF2E2008)
                 "Failed" -> Color(0xFF331616)
+                "Notes" -> Color(0xFF2E2307)
                 else -> Color(0xFF202336)
             }
         } else Color(0xFF171822)
@@ -707,17 +903,15 @@ private fun DrawerFilterChip(
         if (selected) {
             when (label) {
                 "Ready" -> Color(0xFFDCFCE7)
-                "Content" -> Color(0xFFCCFBF1)
-                "Audio Not Available" -> Color(0xFFFEF3C7)
                 "Failed" -> Color(0xFFFEE2E2)
+                "Notes" -> Color(0xFFFEF3C7)
                 else -> Color(0xFFEFF6FF)
             }
         } else {
             when (label) {
                 "Ready" -> Color(0xFFF0FDF4)
-                "Content" -> Color(0xFFF0FDFA)
-                "Audio Not Available" -> Color(0xFFFFFBEB)
                 "Failed" -> Color(0xFFFEF2F2)
+                "Notes" -> Color(0xFFFFFBEB)
                 else -> Color(0xFFF1F5F9)
             }
         }
@@ -727,9 +921,8 @@ private fun DrawerFilterChip(
         if (selected) {
             when (label) {
                 "Ready" -> StatusReady
-                "Content" -> Color(0xFF14B8A6)
-                "Audio Not Available" -> Color(0xFFF59E0B)
                 "Failed" -> StatusError
+                "Notes" -> Color(0xFFFACC15)
                 else -> ActiveBlue
             }
         } else Color(0xFF272A3A)
@@ -737,17 +930,15 @@ private fun DrawerFilterChip(
         if (selected) {
             when (label) {
                 "Ready" -> Color(0xFF86EFAC)
-                "Content" -> Color(0xFF5EEAD4)
-                "Audio Not Available" -> Color(0xFFFDE68A)
                 "Failed" -> Color(0xFFFCA5A5)
+                "Notes" -> Color(0xFFFCD34D)
                 else -> ActiveBlue
             }
         } else {
             when (label) {
                 "Ready" -> Color(0xFFBBF7D0)
-                "Content" -> Color(0xFF99F6E4)
-                "Audio Not Available" -> Color(0xFFFDE68A)
                 "Failed" -> Color(0xFFFECACA)
+                "Notes" -> Color(0xFFFDE68A)
                 else -> Color(0xFFE2E8F0)
             }
         }
@@ -757,17 +948,15 @@ private fun DrawerFilterChip(
         if (selected) {
             when (label) {
                 "Ready" -> StatusReady
-                "Content" -> Color(0xFF2DD4BF)
-                "Audio Not Available" -> Color(0xFFFBBF24)
                 "Failed" -> StatusError
+                "Notes" -> Color(0xFFFACC15)
                 else -> TextPrimary
             }
         } else {
             when (label) {
                 "Ready" -> StatusReady.copy(alpha = 0.85f)
-                "Content" -> Color(0xFF2DD4BF).copy(alpha = 0.85f)
-                "Audio Not Available" -> Color(0xFFFBBF24).copy(alpha = 0.85f)
                 "Failed" -> StatusError.copy(alpha = 0.85f)
+                "Notes" -> Color(0xFFFACC15).copy(alpha = 0.85f)
                 else -> TextSecondary
             }
         }
@@ -775,17 +964,15 @@ private fun DrawerFilterChip(
         if (selected) {
             when (label) {
                 "Ready" -> Color(0xFF15803D)
-                "Content" -> Color(0xFF0F766E)
-                "Audio Not Available" -> Color(0xFFB45309)
                 "Failed" -> Color(0xFFDC2626)
+                "Notes" -> Color(0xFFB45309)
                 else -> ActiveBlue
             }
         } else {
             when (label) {
                 "Ready" -> Color(0xFF166534)
-                "Content" -> Color(0xFF115E59)
-                "Audio Not Available" -> Color(0xFF92400E)
                 "Failed" -> Color(0xFF991B1B)
+                "Notes" -> Color(0xFF92400E)
                 else -> Color(0xFF475569)
             }
         }
@@ -794,17 +981,15 @@ private fun DrawerFilterChip(
     val countColor = if (selected) {
         when (label) {
             "Ready" -> if (isDark) StatusReady else Color(0xFF15803D)
-            "Content" -> if (isDark) Color(0xFF2DD4BF) else Color(0xFF0F766E)
-            "Audio Not Available" -> if (isDark) Color(0xFFFBBF24) else Color(0xFFB45309)
             "Failed" -> if (isDark) StatusError else Color(0xFFDC2626)
+            "Notes" -> if (isDark) Color(0xFFFACC15) else Color(0xFFB45309)
             else -> ActiveBlue
         }
     } else {
         when (label) {
             "Ready" -> if (isDark) StatusReady.copy(alpha = 0.7f) else Color(0xFF15803D)
-            "Content" -> if (isDark) Color(0xFF2DD4BF).copy(alpha = 0.7f) else Color(0xFF115E59)
-            "Audio Not Available" -> if (isDark) Color(0xFFFBBF24).copy(alpha = 0.7f) else Color(0xFF92400E)
             "Failed" -> if (isDark) StatusError.copy(alpha = 0.7f) else Color(0xFFDC2626)
+            "Notes" -> if (isDark) Color(0xFFFACC15).copy(alpha = 0.7f) else Color(0xFF92400E)
             else -> (if (isDark) TextMuted else Color(0xFF94A3B8))
         }
     }
@@ -841,10 +1026,97 @@ private fun DrawerFilterChip(
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+private fun DrawerFolderRow(
+    folder: FolderEntity,
+    count: Int,
+    countAccent: Color,
+    isDark: Boolean,
+    onClick: () -> Unit,
+    onLongClick: () -> Unit
+) {
+    val cardBg = if (isDark) Color(0xFF181A24) else Color(0xFFECEFF5)
+    val cardBorder = if (isDark) Color(0xFF242736) else Color(0xFFDCE2ED)
+    val titleColor = if (isDark) TextPrimary else Color(0xFF0F172A)
+    val mutedColor = if (isDark) TextMuted else Color(0xFF64748B)
+    val tint = parseFolderColor(folder.colorHex)
+    val tagPreview = remember(folder.tagsJson) {
+        ReelClassifier.decodeStringList(folder.tagsJson).take(3).joinToString(" ") { "#$it" }
+    }
+
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(12.dp))
+            .background(cardBg)
+            .border(0.8.dp, cardBorder, RoundedCornerShape(12.dp))
+            .combinedClickable(
+                onClick = onClick,
+                onLongClick = onLongClick
+            )
+            .padding(horizontal = 10.dp, vertical = 9.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(10.dp)
+    ) {
+        Box(
+            modifier = Modifier
+                .size(34.dp)
+                .clip(RoundedCornerShape(9.dp))
+                .background(tint.copy(alpha = 0.2f)),
+            contentAlignment = Alignment.Center
+        ) {
+            Icon(
+                imageVector = folderIconFor(folder.iconKey),
+                contentDescription = null,
+                tint = tint,
+                modifier = Modifier.size(18.dp)
+            )
+        }
+
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = folder.name,
+                fontSize = 13.sp,
+                fontWeight = FontWeight.SemiBold,
+                color = titleColor,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+            if (tagPreview.isNotBlank()) {
+                Text(
+                    text = tagPreview,
+                    fontSize = 10.sp,
+                    color = mutedColor,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+        }
+
+        Surface(
+            shape = RoundedCornerShape(8.dp),
+            color = countAccent.copy(alpha = 0.16f),
+            border = androidx.compose.foundation.BorderStroke(0.6.dp, countAccent.copy(alpha = 0.45f))
+        ) {
+            Text(
+                text = "$count",
+                fontSize = 10.5.sp,
+                fontWeight = FontWeight.Bold,
+                color = countAccent,
+                modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
+            )
+        }
+    }
+}
+
 @Composable
 private fun DrawerReelCard(
     reel: ReelEntity,
     isDark: Boolean = true,
+    isProcessingOverride: Boolean = false,
+    folderName: String? = null,
+    folderColorHex: String? = null,
     onClick: () -> Unit
 ) {
     val cardBg = if (isDark) Color(0xFF181A24) else Color(0xFFECEFF5)
@@ -890,19 +1162,18 @@ private fun DrawerReelCard(
                 }
             }
 
-            // Status indicator dot
-            val dotColor = when (ReelClassifier.classify(reel)) {
-                ReelCategory.UNSUPPORTED_LINK -> Color(0xFFFB923C) // Orange for Unsupported Link
-                ReelCategory.API_NOT_SET -> Color(0xFFFBBF24) // Amber for API Not Set
-                ReelCategory.FAILED -> StatusError
-                ReelCategory.CONTENT -> Color(0xFF2DD4BF) // Teal for Content
-                ReelCategory.AUDIO_UNAVAILABLE -> Color(0xFFFBBF24)
-                ReelCategory.READY -> StatusReady
-                ReelCategory.PROCESSING -> when (reel.status) {
-                    IngestionStatus.TRANSCRIBING -> Color(0xFFC084FC)
-                    IngestionStatus.SUMMARIZING -> Color(0xFFFB923C)
-                    IngestionStatus.EXTRACTING -> Color(0xFF38BDF8)
-                    else -> Color(0xFF94A3B8)
+            // Status indicator dot (AUDIO_UNAVAILABLE displays as Ready green dot)
+            val dotColor = if (isProcessingOverride) {
+                Color(0xFF3B82F6)
+            } else {
+                when (ReelClassifier.classify(reel)) {
+                    ReelCategory.UNSUPPORTED_LINK -> Color(0xFFFB923C)
+                    ReelCategory.API_NOT_SET -> Color(0xFFFBBF24)
+                    ReelCategory.FAILED -> StatusError
+                    ReelCategory.CONTENT -> StatusReady
+                    ReelCategory.AUDIO_UNAVAILABLE -> StatusReady
+                    ReelCategory.READY -> StatusReady
+                    ReelCategory.PROCESSING -> Color(0xFF3B82F6)
                 }
             }
             Box(
@@ -951,6 +1222,28 @@ private fun DrawerReelCard(
                     fontSize = 10.5.sp,
                     color = dateColor
                 )
+                if (!folderName.isNullOrBlank()) {
+                    val fColor = folderColorHex?.let { parseFolderColor(it) } ?: ActiveBlue
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(3.dp)
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(5.dp)
+                                .clip(CircleShape)
+                                .background(fColor)
+                        )
+                        Text(
+                            text = folderName,
+                            fontSize = 9.5.sp,
+                            color = fColor,
+                            fontWeight = FontWeight.Medium,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
                 if (!reel.userNotes.isNullOrBlank()) {
                     Surface(
                         shape = RoundedCornerShape(3.dp),

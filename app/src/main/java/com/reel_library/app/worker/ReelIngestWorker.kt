@@ -8,6 +8,8 @@ import androidx.core.app.NotificationCompat
 import androidx.work.CoroutineWorker
 import androidx.work.WorkerParameters
 import com.reel_library.app.data.local.AppDatabase
+import com.reel_library.app.data.model.FolderAutoRouter
+import com.reel_library.app.data.model.FolderDefaults
 import com.reel_library.app.data.model.IngestionStatus
 import com.reel_library.app.data.model.ReelCategory
 import com.reel_library.app.data.model.ReelClassifier
@@ -83,11 +85,17 @@ class ReelIngestWorker(
             // Check if there is text content available (caption or audio transcript)
             val hasContentToSummarize = !cleanCaption.isNullOrBlank() || transcript.isNotBlank()
 
+            val folderDao = db.folderDao()
+            if (folderDao.count() == 0) {
+                folderDao.insertAll(FolderDefaults.starterEntities())
+            }
+            val availableFolders = folderDao.getAllFoldersSync()
+
             if (!hasContentToSummarize) {
                 // If neither audio nor caption could be extracted, record metadata cleanly
                 if (existing != null) {
                     val fallbackTitle = cleanHandle?.let { "Instagram Reel by $it" } ?: "Instagram Reel #${existing.shortcode}"
-                    val updated = existing.copy(
+                    val base = existing.copy(
                         creatorHandle = cleanHandle ?: existing.creatorHandle,
                         caption = null,
                         audioPath = null,
@@ -102,7 +110,12 @@ class ReelIngestWorker(
                         status = IngestionStatus.COMPLETED,
                         errorMessage = null
                     )
-                    dao.update(updated)
+                    val targetFolderId = if (existing.isFolderManual && existing.folderId != null) {
+                        existing.folderId
+                    } else {
+                        FolderAutoRouter.resolveFolderId(base, availableFolders)
+                    }
+                    dao.update(base.copy(folderId = targetFolderId))
                 }
                 val notifTitle = cleanHandle?.let { "Reel by $it saved" } ?: "Reel saved"
                 postCompletionNotification(notifTitle, "Saved reel metadata.")
@@ -124,7 +137,7 @@ class ReelIngestWorker(
             }
 
             val summarizationEngine = dispatcher.resolveSummarizationEngine(currentPrefs)
-            val summaryResult = summarizationEngine.summarize(cleanCaption, transcript)
+            val summaryResult = summarizationEngine.summarize(cleanCaption, transcript, availableFolders)
 
             val summary = summaryResult.getOrElse { originalErr ->
                 return handleError(reelId, "Processing failed: ${originalErr.message}")
@@ -132,17 +145,7 @@ class ReelIngestWorker(
 
             // Step 4: Persist finalized entity in Room DB
             if (existing != null) {
-                val rawTags = summary.tags.map { it.trim().removePrefix("#") }.filter { it.isNotBlank() }.toMutableSet()
-                if (!cleanCaption.isNullOrBlank()) {
-                    val hashRegex = Regex("""#([a-zA-Z0-9_]{2,30})""")
-                    hashRegex.findAll(cleanCaption).forEach { match ->
-                        val tag = match.groupValues[1].trim()
-                        if (tag.isNotBlank() && !tag.equals("reels", ignoreCase = true) && !tag.equals("instagram", ignoreCase = true) && !tag.equals("fyp", ignoreCase = true) && !tag.equals("viral", ignoreCase = true)) {
-                            rawTags.add(tag)
-                        }
-                    }
-                }
-                val baseTags = rawTags.take(8).toList()
+                val initialTags = summary.tags.map { it.trim().removePrefix("#") }.filter { it.isNotBlank() }
 
                 val candidate = existing.copy(
                     creatorHandle = cleanHandle ?: existing.creatorHandle,
@@ -154,18 +157,39 @@ class ReelIngestWorker(
                     title = summary.title,
                     oneLineSummary = summary.one_line_summary,
                     takeawaysJson = Json.encodeToString(summary.actionable_takeaways),
-                    tagsJson = Json.encodeToString(baseTags),
+                    tagsJson = Json.encodeToString(initialTags),
                     engineUsed = if (transcriptOutcome.text != null) "${transcriptionEngine.name} + ${summarizationEngine.name}" else "Caption Analysis + ${summarizationEngine.name}",
                     status = IngestionStatus.COMPLETED,
                     errorMessage = null,
                     isContentOverride = if (summary.is_content_only) true else null
                 )
-                val finalTags = if (ReelClassifier.classify(candidate) == ReelCategory.CONTENT) {
-                    ReelClassifier.ensureContentTag(baseTags)
+
+                val targetFolderId = if (existing.isFolderManual && existing.folderId != null) {
+                    existing.folderId
                 } else {
-                    baseTags
+                    FolderAutoRouter.resolveFolderId(
+                        reel = candidate,
+                        folders = availableFolders,
+                        suggestedFolderName = summary.suggested_folder
+                    )
                 }
-                dao.update(candidate.copy(tagsJson = Json.encodeToString(finalTags)))
+
+                val normalizedTags = FolderAutoRouter.normalizeTags(
+                    rawTags = initialTags,
+                    folders = availableFolders,
+                    targetFolderId = targetFolderId
+                )
+                val finalTags = if (ReelClassifier.classify(candidate) == ReelCategory.CONTENT) {
+                    ReelClassifier.ensureContentTag(normalizedTags)
+                } else {
+                    normalizedTags
+                }
+                dao.update(
+                    candidate.copy(
+                        tagsJson = Json.encodeToString(finalTags),
+                        folderId = targetFolderId
+                    )
+                )
             }
 
             postCompletionNotification(summary.title, summary.one_line_summary)

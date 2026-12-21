@@ -53,6 +53,12 @@ interface ReelDao {
     @Query("UPDATE reels SET isContentOverride = :isContentOverride WHERE id = :id")
     suspend fun updateContentOverride(id: Long, isContentOverride: Boolean?)
 
+    @Query("UPDATE reels SET folderId = :folderId, isFolderManual = :isManual WHERE id = :id")
+    suspend fun updateFolder(id: Long, folderId: Long?, isManual: Boolean = true)
+
+    @Query("UPDATE reels SET folderId = :targetFolderId, isFolderManual = 0 WHERE folderId = :sourceFolderId")
+    suspend fun reassignReelsToFolder(sourceFolderId: Long, targetFolderId: Long?)
+
     @Query("DELETE FROM reels WHERE id = :id")
     suspend fun deleteById(id: Long)
 

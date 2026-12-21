@@ -2,6 +2,9 @@ package com.reel_library.app.engine
 
 import android.content.Context
 import com.google.mediapipe.tasks.genai.llminference.LlmInference
+import com.reel_library.app.data.model.FolderDefaults
+import com.reel_library.app.data.model.FolderEntity
+import com.reel_library.app.data.model.ReelClassifier
 import com.reel_library.app.data.model.ReelSummary
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -29,15 +32,16 @@ object SummarizationPrompts {
           "actionable_takeaways": [
             "Detailed, exhaustive bullet point..."
           ],
-          "tags": ["3 to 6 relevant topic tags without #"],
-          "is_content_only": false
+          "tags": ["2 to 5 general, recognizable topic tags without #"],
+          "is_content_only": false,
+          "suggested_folder": "Best matching folder name from the available folders list"
         }
 
         CRITICAL EXTRACTION GUIDELINES:
         1. CONTENT FIDELITY & STRICT GROUNDING:
            - The summary, takeaways, and tags MUST strictly match and reflect the actual facts, claims, tools, and steps present in the transcript and caption data.
            - Do NOT invent, assume, or hallucinate external tools, steps, or claims not present in the content.
-           - If spoken audio transcript is absent or not available, fully extract the knowledge, title, takeaways, and 3-6 topic tags directly from the post caption.
+           - If spoken audio transcript is absent or not available, fully extract the knowledge, title, takeaways, and 2-5 general tags directly from the post caption.
            - Cross-correlate both the spoken transcript and the post caption when both exist. Captions often contain exact commands, links, parameters, or code mentioned in the video.
         2. DETAILED ACTIONABLE TAKEAWAYS (NO SKIMMING):
            - Provide full, granular details in each takeaway point rather than high-level or vague summaries.
@@ -46,13 +50,32 @@ object SummarizationPrompts {
         3. DYNAMIC TAKEAWAY COUNT (DO NOT FORCE 5 POINTS):
            - If the reel has minimal content or only 1 to 3 simple ideas, return ONLY those genuine points (e.g. 2-3 points). Never artificially stretch, pad with filler, or repeat points just to reach an arbitrary count.
            - If the reel contains rich, dense, or multi-step content, extract AS MANY takeaways as are available in the reel (e.g. 5, 7, 10+ points). Never omit or skim any valuable takeaways.
-        4. CONTENT-ONLY DETECTION ("is_content_only"):
+        4. CLEAN GENERAL TAGS & FOLDER ASSIGNMENT:
+           - Assign "suggested_folder" to the single best matching folder name from the provided list (or "Inbox" if unsure).
+           - For "tags", PREFER the general, recognizable tags assigned to the user's folders (avoid niche, unusual, slang, or hashtag-spam tags). Keep tags broad enough to be easy to recognize and filter later.
+           - If "is_content_only" is true, pick a Content-related folder (e.g., "Content & Entertainment") and include "Content" in tags.
+        5. CONTENT-ONLY DETECTION ("is_content_only"):
            - Set "is_content_only": true ONLY when the reel has NO meaningful spoken educational/informative talks AND NO important/informative post caption (for example: purely visual/entertainment/dance/music/aesthetic/meme clips, or captions that are just emojis, hashtags, or filler like "wait for it" / "follow for more").
            - Set "is_content_only": false whenever there are meaningful spoken talks OR an informative caption with useful facts, tips, links, recipes, or takeaways.
-        5. OUTPUT FORMAT:
-           - Return ONLY raw, parseable JSON with the keys: 'title', 'one_line_summary', 'actionable_takeaways', 'tags', and 'is_content_only'.
+        6. OUTPUT FORMAT:
+           - Return ONLY raw, parseable JSON with the keys: 'title', 'one_line_summary', 'actionable_takeaways', 'tags', 'is_content_only', and 'suggested_folder'.
            - No markdown code fences (no ```json), no preamble, and no conversational text.
     """.trimIndent()
+
+    fun buildSystemPrompt(folders: List<FolderEntity>): String {
+        if (folders.isEmpty()) return SYSTEM_PROMPT
+        val catalogLines = folders.joinToString("\n") { folder ->
+            val tags = ReelClassifier.decodeStringList(folder.tagsJson).joinToString(", ")
+            val kind = if (folder.isContentFolder) " [content-only reels]" else ""
+            "- ${folder.name}$kind: [$tags]"
+        }
+        return """
+            $SYSTEM_PROMPT
+
+            AVAILABLE FOLDERS AND THEIR GENERAL TAGS (choose "suggested_folder" and prefer "tags" from these):
+            $catalogLines
+        """.trimIndent()
+    }
 }
 
 /**
@@ -100,6 +123,11 @@ object SummarizationLimits {
 interface SummarizationEngine {
     val name: String
     suspend fun summarize(caption: String?, transcript: String): Result<ReelSummary>
+    suspend fun summarize(
+        caption: String?,
+        transcript: String,
+        folders: List<FolderEntity>
+    ): Result<ReelSummary> = summarize(caption, transcript)
 }
 
 /**
@@ -116,6 +144,13 @@ class GroqSummarizerEngine(
     private val json = Json { ignoreUnknownKeys = true }
 
     override suspend fun summarize(caption: String?, transcript: String): Result<ReelSummary> =
+        summarize(caption, transcript, emptyList())
+
+    override suspend fun summarize(
+        caption: String?,
+        transcript: String,
+        folders: List<FolderEntity>
+    ): Result<ReelSummary> =
         withContext(Dispatchers.IO) {
             try {
                 if (apiKey.isBlank()) {
@@ -129,7 +164,7 @@ class GroqSummarizerEngine(
                 }
                 val cleanTranscript = transcript.trim()
 
-                val systemPrompt = SummarizationPrompts.SYSTEM_PROMPT
+                val systemPrompt = SummarizationPrompts.buildSystemPrompt(folders)
 
                 var currentTranscriptLimit = SummarizationLimits.MAX_CLOUD_TRANSCRIPT_CHARS
                 var currentCaptionLimit = SummarizationLimits.MAX_CLOUD_CAPTION_CHARS
@@ -241,6 +276,13 @@ class OpenAISummarizerEngine(
     private val json = Json { ignoreUnknownKeys = true }
 
     override suspend fun summarize(caption: String?, transcript: String): Result<ReelSummary> =
+        summarize(caption, transcript, emptyList())
+
+    override suspend fun summarize(
+        caption: String?,
+        transcript: String,
+        folders: List<FolderEntity>
+    ): Result<ReelSummary> =
         withContext(Dispatchers.IO) {
             try {
                 if (apiKey.isBlank()) {
@@ -250,7 +292,7 @@ class OpenAISummarizerEngine(
                 val cleanCaption = android.text.Html.fromHtml(caption ?: "", android.text.Html.FROM_HTML_MODE_LEGACY).toString().trim()
                 val cleanTranscript = transcript.trim()
 
-                val systemPrompt = SummarizationPrompts.SYSTEM_PROMPT
+                val systemPrompt = SummarizationPrompts.buildSystemPrompt(folders)
 
                 var currentTranscriptLimit = SummarizationLimits.MAX_CLOUD_TRANSCRIPT_CHARS
                 var currentCaptionLimit = SummarizationLimits.MAX_CLOUD_CAPTION_CHARS
@@ -357,6 +399,13 @@ class AnthropicClaudeSummarizerEngine(
     private val json = Json { ignoreUnknownKeys = true }
 
     override suspend fun summarize(caption: String?, transcript: String): Result<ReelSummary> =
+        summarize(caption, transcript, emptyList())
+
+    override suspend fun summarize(
+        caption: String?,
+        transcript: String,
+        folders: List<FolderEntity>
+    ): Result<ReelSummary> =
         withContext(Dispatchers.IO) {
             try {
                 if (apiKey.isBlank()) {
@@ -366,7 +415,7 @@ class AnthropicClaudeSummarizerEngine(
                 val cleanCaption = android.text.Html.fromHtml(caption ?: "", android.text.Html.FROM_HTML_MODE_LEGACY).toString().trim()
                 val cleanTranscript = transcript.trim()
 
-                val systemPrompt = SummarizationPrompts.SYSTEM_PROMPT
+                val systemPrompt = SummarizationPrompts.buildSystemPrompt(folders)
 
                 var currentTranscriptLimit = SummarizationLimits.MAX_CLOUD_TRANSCRIPT_CHARS
                 var currentCaptionLimit = SummarizationLimits.MAX_CLOUD_CAPTION_CHARS
