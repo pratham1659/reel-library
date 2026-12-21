@@ -1,6 +1,7 @@
 package com.reel_library.app.engine
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -104,5 +105,24 @@ class TranscriptsTest {
         assertTrue(result.contains("Spoken audio was not transcribed"))
         val resultFromSentinel = Transcripts.display("Not available", "Not available")
         assertTrue(resultFromSentinel.contains("Spoken audio was not transcribed"))
+    }
+
+    @Test
+    fun isCopyrightIssueDetectsLicensedAndCopyrightNotes() {
+        assertTrue(
+            Transcripts.isCopyrightIssue(
+                "This reel uses licensed music ('Song' by Artist). Instagram blocks audio streaming for copyright-protected tracks outside its app."
+            )
+        )
+        assertTrue(
+            Transcripts.isCopyrightIssue(
+                "This reel uses copyright-protected audio. Instagram blocks audio streaming for licensed tracks outside its app."
+            )
+        )
+        assertTrue(Transcripts.isCopyrightIssue("Blocked due to licensed track restrictions"))
+        assertFalse(Transcripts.isCopyrightIssue(TranscriptOutcome.RESTRICTED_MEDIA))
+        assertFalse(Transcripts.isCopyrightIssue(TranscriptOutcome.NO_SPEECH))
+        assertFalse(Transcripts.isCopyrightIssue(null))
+        assertFalse(Transcripts.isCopyrightIssue("   "))
     }
 }

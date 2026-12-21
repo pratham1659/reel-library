@@ -82,6 +82,7 @@ import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Clear
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.ContentCopy
+import androidx.compose.material.icons.filled.Copyright
 import androidx.compose.material.icons.filled.DateRange
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Edit
@@ -3026,19 +3027,20 @@ fun FullTranscriptDialog(
                         }
                     } else {
                         val reasonMessage = com.reel_library.app.engine.Transcripts.display(reel.transcript, reel.transcriptNote)
+                        val isCopyrightIssue = com.reel_library.app.engine.Transcripts.isCopyrightIssue(reel.transcriptNote)
                         Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                             Row(
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(8.dp)
                             ) {
                                 Icon(
-                                    imageVector = Icons.Default.Info,
-                                    contentDescription = null,
+                                    imageVector = if (isCopyrightIssue) Icons.Default.Copyright else Icons.Default.Info,
+                                    contentDescription = if (isCopyrightIssue) "Copyright Reel Issue" else null,
                                     tint = WarningYellow,
                                     modifier = Modifier.size(18.dp)
                                 )
                                 Text(
-                                    text = "Transcript Unavailable",
+                                    text = if (isCopyrightIssue) "Copyright Reel Issue" else "Transcript Unavailable",
                                     fontSize = 13.5.sp,
                                     fontWeight = FontWeight.Bold,
                                     color = WarningYellow
@@ -4175,6 +4177,66 @@ fun ReelDetailScreen(
 
                     val isUnsupported = isUnsupportedLink(currentReel.status, currentReel.canonicalUrl, currentReel.errorMessage)
                     val isFailed = currentReel.status == IngestionStatus.FAILED || !currentReel.errorMessage.isNullOrBlank()
+                    val isCopyrightAudio = !isUnsupported &&
+                        !com.reel_library.app.engine.Transcripts.hasSpokenTranscript(currentReel.transcript) &&
+                        com.reel_library.app.engine.Transcripts.isCopyrightIssue(currentReel.transcriptNote)
+
+                    if (isCopyrightAudio) {
+                        Surface(
+                            shape = RoundedCornerShape(14.dp),
+                            color = WarningYellow.copy(alpha = 0.10f),
+                            border = androidx.compose.foundation.BorderStroke(1.dp, WarningYellow.copy(alpha = 0.45f)),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(bottom = 10.dp)
+                        ) {
+                            Column(modifier = Modifier.padding(14.dp)) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(32.dp)
+                                            .clip(CircleShape)
+                                            .background(WarningYellow.copy(alpha = 0.18f)),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Default.Copyright,
+                                            contentDescription = "Copyright Reel Issue",
+                                            tint = WarningYellow,
+                                            modifier = Modifier.size(18.dp)
+                                        )
+                                    }
+                                    Column {
+                                        Text(
+                                            text = "Copyright Reel Issue",
+                                            fontSize = 13.5.sp,
+                                            fontWeight = FontWeight.Bold,
+                                            color = WarningYellow
+                                        )
+                                        Text(
+                                            text = "Licensed / copyright-protected audio blocked by Instagram",
+                                            fontSize = 11.sp,
+                                            fontWeight = FontWeight.Medium,
+                                            color = colors.textMuted
+                                        )
+                                    }
+                                }
+                                Spacer(modifier = Modifier.height(8.dp))
+                                Text(
+                                    text = com.reel_library.app.engine.Transcripts.reasonForUnavailable(
+                                        currentReel.transcript,
+                                        currentReel.transcriptNote
+                                    ),
+                                    fontSize = 12.sp,
+                                    color = colors.textSecondary,
+                                    lineHeight = 17.sp
+                                )
+                            }
+                        }
+                    }
 
                     if (isUnsupported) {
                         // DEDICATED NOT SUPPORTED LINK CARD
@@ -4790,30 +4852,66 @@ fun ReelDetailScreen(
                             }
                         }
                     } else {
+                        val reasonMessage = com.reel_library.app.engine.Transcripts.display(currentReel.transcript, currentReel.transcriptNote)
+                        val isUnsupportedAudio = isUnsupportedLink(currentReel.status, currentReel.canonicalUrl, currentReel.errorMessage)
+                        val isCopyrightIssue = !isUnsupportedAudio &&
+                            com.reel_library.app.engine.Transcripts.isCopyrightIssue(currentReel.transcriptNote)
                         Surface(
                             shape = RoundedCornerShape(12.dp),
-                            color = colors.pillBg,
-                            border = androidx.compose.foundation.BorderStroke(0.6.dp, colors.border),
+                            color = if (isCopyrightIssue) WarningYellow.copy(alpha = 0.10f) else colors.pillBg,
+                            border = androidx.compose.foundation.BorderStroke(
+                                if (isCopyrightIssue) 1.dp else 0.6.dp,
+                                if (isCopyrightIssue) WarningYellow.copy(alpha = 0.45f) else colors.border
+                            ),
                             modifier = Modifier.fillMaxWidth()
                         ) {
                             Column(modifier = Modifier.padding(14.dp)) {
-                                val reasonMessage = com.reel_library.app.engine.Transcripts.display(currentReel.transcript, currentReel.transcriptNote)
-                                val isUnsupportedAudio = isUnsupportedLink(currentReel.status, currentReel.canonicalUrl, currentReel.errorMessage)
                                 Row(
                                     verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
                                 ) {
-                                    Icon(
-                                        imageVector = Icons.Default.GraphicEq,
-                                        contentDescription = null,
-                                        tint = if (isUnsupportedAudio) SparkleOrange else if (!isApiKeyConfigured) WarningYellow else colors.textMuted,
-                                        modifier = Modifier.size(15.dp)
-                                    )
+                                    if (isCopyrightIssue) {
+                                        Box(
+                                            modifier = Modifier
+                                                .size(26.dp)
+                                                .clip(CircleShape)
+                                                .background(WarningYellow.copy(alpha = 0.18f)),
+                                            contentAlignment = Alignment.Center
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Default.Copyright,
+                                                contentDescription = "Copyright Reel Issue",
+                                                tint = WarningYellow,
+                                                modifier = Modifier.size(16.dp)
+                                            )
+                                        }
+                                    } else {
+                                        Icon(
+                                            imageVector = Icons.Default.GraphicEq,
+                                            contentDescription = null,
+                                            tint = if (isUnsupportedAudio) SparkleOrange else if (!isApiKeyConfigured) WarningYellow else colors.textMuted,
+                                            modifier = Modifier.size(15.dp)
+                                        )
+                                    }
                                     Text(
-                                        text = if (isUnsupportedAudio) "Not Supported Link" else if (!isApiKeyConfigured) "Audio Transcription Requires API Key" else "Transcript Unavailable",
+                                        text = if (isUnsupportedAudio) {
+                                            "Not Supported Link"
+                                        } else if (isCopyrightIssue) {
+                                            "Copyright Reel Issue"
+                                        } else if (!isApiKeyConfigured) {
+                                            "Audio Transcription Requires API Key"
+                                        } else {
+                                            "Transcript Unavailable"
+                                        },
                                         fontSize = 12.5.sp,
                                         fontWeight = FontWeight.Bold,
-                                        color = if (isUnsupportedAudio) SparkleOrange else if (!isApiKeyConfigured) WarningYellow else colors.textMuted
+                                        color = if (isUnsupportedAudio) {
+                                            SparkleOrange
+                                        } else if (isCopyrightIssue || !isApiKeyConfigured) {
+                                            WarningYellow
+                                        } else {
+                                            colors.textMuted
+                                        }
                                     )
                                 }
                                 Spacer(modifier = Modifier.height(6.dp))

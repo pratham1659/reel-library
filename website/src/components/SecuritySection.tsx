@@ -15,7 +15,7 @@ import {
 
 export const SecuritySection: React.FC = () => {
   const [copied, setCopied] = useState(false)
-  const sha256Hash = 'aa835645cdc456e8e7fc92931dcce4cc6ba1f8995e6baedd0a1de6507a3ea2db'
+  const sha256Hash = 'c60fd84d38c0bd678d2c7e8d0c142f163da1c4e3619f09d45aa109de2720e1c6'
   const verifyCommand = `sha256sum ReelLibrary-release-v1.2.8.apk`
 
   const handleCopy = () => {

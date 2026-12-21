@@ -156,61 +156,6 @@ class ReelClassificationTest {
     }
 
     @Test
-    fun cleanupPolicy_deletesNoContentAndUnsupportedReelsAfterSevenDays() {
-        val now = 1_700_000_000_000L
-        val eightDaysAgo = now - (8L * 24L * 60L * 60L * 1000L)
-        val sixDaysAgo = now - (6L * 24L * 60L * 60L * 1000L)
-
-        val oldNoContent = baseReel(
-            id = 10L,
-            status = IngestionStatus.COMPLETED,
-            oneLineSummary = "No caption or extractable audio was found to generate an AI summary.",
-            engineUsed = "Metadata Only"
-        ).copy(createdAt = eightDaysAgo)
-        assertTrue(ReelCleanupPolicy.shouldAutoDeleteAfterSevenDays(oldNoContent, now))
-
-        val oldUnsupported = baseReel(
-            id = 11L,
-            status = IngestionStatus.NOT_SUPPORTED,
-            canonicalUrl = "https://youtube.com/watch?v=123"
-        ).copy(createdAt = eightDaysAgo)
-        assertTrue(ReelCleanupPolicy.shouldAutoDeleteAfterSevenDays(oldUnsupported, now))
-
-        val recentNoContent = oldNoContent.copy(createdAt = sixDaysAgo)
-        assertFalse(ReelCleanupPolicy.shouldAutoDeleteAfterSevenDays(recentNoContent, now))
-    }
-
-    @Test
-    fun cleanupPolicy_preservesReelsWithThumbnailCaptionDetailsOrNotes() {
-        val now = 1_700_000_000_000L
-        val thirtyDaysAgo = now - (30L * 24L * 60L * 60L * 1000L)
-
-        val withThumbnail = baseReel(
-            status = IngestionStatus.COMPLETED,
-            engineUsed = "Metadata Only"
-        ).copy(thumbnailUrl = "https://cdn.instagram.com/thumb.jpg", createdAt = thirtyDaysAgo)
-        assertFalse(ReelCleanupPolicy.shouldAutoDeleteAfterSevenDays(withThumbnail, now))
-
-        val withCaption = baseReel(
-            status = IngestionStatus.COMPLETED,
-            caption = "Visual clip #girl"
-        ).copy(createdAt = thirtyDaysAgo)
-        assertFalse(ReelCleanupPolicy.shouldAutoDeleteAfterSevenDays(withCaption, now))
-
-        val withTakeaways = baseReel(
-            status = IngestionStatus.COMPLETED,
-            takeawaysJson = """["Useful point"]"""
-        ).copy(createdAt = thirtyDaysAgo)
-        assertFalse(ReelCleanupPolicy.shouldAutoDeleteAfterSevenDays(withTakeaways, now))
-
-        val withNotes = baseReel(
-            status = IngestionStatus.NOT_SUPPORTED,
-            userNotes = "Keep this link"
-        ).copy(createdAt = thirtyDaysAgo)
-        assertFalse(ReelCleanupPolicy.shouldAutoDeleteAfterSevenDays(withNotes, now))
-    }
-
-    @Test
     fun contentTagSync_addsAndRemovesContentTagCleanly() {
         assertEquals(listOf("girl", "Content"), ReelClassifier.ensureContentTag(listOf("girl")))
         assertEquals(listOf("girl", "content"), ReelClassifier.ensureContentTag(listOf("girl", "content")))

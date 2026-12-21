@@ -12,7 +12,6 @@ import com.reel_library.app.data.model.IngestionStatus
 import com.reel_library.app.data.model.OrderBy
 import com.reel_library.app.data.model.ReelCategory
 import com.reel_library.app.data.model.ReelClassifier
-import com.reel_library.app.data.model.ReelCleanupPolicy
 import com.reel_library.app.data.model.ReelEntity
 import com.reel_library.app.data.model.ReelSearchMatcher
 import com.reel_library.app.data.model.SortDirection
@@ -118,7 +117,6 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
 
     init {
         viewModelScope.launch(kotlinx.coroutines.Dispatchers.IO) {
-            cleanupExpiredNoContentReels()
             seedFoldersAndBackfillReels()
             ensureContentTagsForExistingReels()
             recoverCancelledAndOfflineFailedReels()
@@ -311,23 +309,6 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
             }
         } catch (e: Exception) {
             android.util.Log.e("ReelLibrary", "ensureContentTagsForExistingReels error", e)
-        }
-    }
-
-    suspend fun cleanupExpiredNoContentReels(nowMillis: Long = System.currentTimeMillis()): Int {
-        return try {
-            val allReels = dao.getAllReelsSync()
-            val expiredIds = allReels
-                .filter { ReelCleanupPolicy.shouldAutoDeleteAfterSevenDays(it, nowMillis) }
-                .map { it.id }
-            if (expiredIds.isNotEmpty()) {
-                dao.deleteByIds(expiredIds)
-                android.util.Log.d("ReelLibrary", "Auto-deleted ${expiredIds.size} expired no-content reel(s) older than 7 days")
-            }
-            expiredIds.size
-        } catch (e: Exception) {
-            android.util.Log.e("ReelLibrary", "cleanupExpiredNoContentReels error", e)
-            0
         }
     }
 
