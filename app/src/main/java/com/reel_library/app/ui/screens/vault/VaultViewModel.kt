@@ -121,7 +121,8 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
             cleanupExpiredNoContentReels()
             seedFoldersAndBackfillReels()
             ensureContentTagsForExistingReels()
-            reprocessDemoReelsIfNeeded()
+            // Do NOT auto-fire cloud AI reprocessing on every app launch;
+            // it wastes free-tier API quota. Users can trigger Retry/Reprocess manually.
         }
     }
 
@@ -960,11 +961,18 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
                     val transcriber = dispatcher.resolveTranscriptionEngine(currentPrefs)
                     android.util.Log.d("ReelLibrary", "reprocessReel EXECUTING for id=$id, mode=${currentPrefs.engineMode}, summarizer=${summarizer.name}")
 
-                    val extractionRes = com.reel_library.app.worker.InstagramExtractor.extract(
-                        reel.canonicalUrl,
-                        getApplication<android.app.Application>().cacheDir
-                    )
-                    val metadata = extractionRes.getOrNull()
+                    val hasExistingSpoken = Transcripts.hasSpokenTranscript(reel.transcript)
+                    val hasExistingCaption = !reel.caption.isNullOrBlank()
+                    val needWebExtract = !hasExistingSpoken || !hasExistingCaption
+
+                    val metadata = if (needWebExtract) {
+                        com.reel_library.app.worker.InstagramExtractor.extract(
+                            reel.canonicalUrl,
+                            getApplication<android.app.Application>().cacheDir
+                        ).getOrNull()
+                    } else {
+                        null
+                    }
 
                     val cleanCaption = metadata?.caption ?: reel.caption?.let {
                         val unescaped = android.text.Html.fromHtml(it, android.text.Html.FROM_HTML_MODE_LEGACY).toString().trim()
@@ -984,7 +992,12 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
                     val hasBogus = reel.transcript?.contains("Transcription generated on-device via Whisper", ignoreCase = true) == true ||
                                    reel.transcript?.contains("likes", ignoreCase = true) == true ||
                                    reel.transcript?.contains("comments - ", ignoreCase = true) == true
-                    val outcome = transcribeForReprocess(metadata, transcriber, reel.transcript, hasBogus)
+                    // Skip Whisper API call completely when a valid spoken transcript is already saved!
+                    val outcome = if (hasExistingSpoken && !hasBogus) {
+                        TranscriptOutcome.ready(reel.transcript!!.trim())
+                    } else {
+                        transcribeForReprocess(metadata, transcriber, reel.transcript, hasBogus)
+                    }
 
                     val currentFolders = folderDao.getAllFoldersSync()
                     val summaryResult = summarizer.summarize(cleanCaption, outcome.summaryInput, currentFolders)
@@ -1051,7 +1064,7 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
                     }
 
                     // Strict delay between individual reel calls to respect Groq OTPM/RPM limits
-                    kotlinx.coroutines.delay(1500)
+                    kotlinx.coroutines.delay(com.reel_library.app.engine.ApiRateLimiter.DEFAULT_MIN_INTERVAL_MS)
                 } catch (e: Exception) {
                     android.util.Log.e("ReelLibrary", "reprocessReel $id error", e)
                     try {

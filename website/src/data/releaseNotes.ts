@@ -57,6 +57,24 @@ export const releaseNotesData: ReleaseNote[] = [
             description: 'Shows a visible Processing badge with spinner in the top-right corner of cards during ingestion or reprocessing, removes the Content filter chip, and displays Ready instead of Audio Not Available / Content badges in UI.'
           }
         ]
+      },
+      {
+        category: 'API Rate-Limit & Cost Optimization',
+        badgeColor: 'bg-emerald-500/10 text-emerald-300 border-emerald-500/30',
+        items: [
+          {
+            title: 'Global Pacer, Retry-After & Smart Daily Quota Detection',
+            description: 'Serializes cloud calls (2.5s min gap), honors exact Retry-After headers / "try again in Xs" messages, and fails fast on hard daily quota caps (TPD/RPD) instead of wasting retries.'
+          },
+          {
+            title: 'Half the Calls & Lower Token Usage',
+            description: 'Removes the duplicate Qwen transliteration call on Hindi reels, compacts folder catalogs in prompts, skips Whisper re-transcription when a valid transcript already exists, disables launch-time auto-reprocessing, and lowers default cloud token bounds.'
+          },
+          {
+            title: 'Automatic Backup Failover & Graceful Saves',
+            description: 'Automatically fails over to backup configured providers on 429 limits, auto-retries per-minute 429s via WorkManager, and preserves extracted metadata, caption, transcript, and folder even when daily limits hit.'
+          }
+        ]
       }
     ]
   },

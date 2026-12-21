@@ -14,6 +14,7 @@ import com.reel_library.app.data.model.IngestionStatus
 import com.reel_library.app.data.model.ReelCategory
 import com.reel_library.app.data.model.ReelClassifier
 import com.reel_library.app.data.repository.PreferencesRepository
+import com.reel_library.app.engine.ApiRateLimiter
 import com.reel_library.app.engine.DualEngineDispatcher
 import com.reel_library.app.engine.GroqWhisperEngine
 import com.reel_library.app.engine.MockSummarizationEngine
@@ -125,22 +126,62 @@ class ReelIngestWorker(
             // Step 3: Update status to SUMMARIZING
             dao.updateStatus(reelId, IngestionStatus.SUMMARIZING)
 
-            // Keep the transcript even if summarization later fails.
-            if (existing != null) {
-                dao.update(
-                    existing.copy(
-                        transcript = transcriptOutcome.text,
-                        transcriptNote = transcriptOutcome.note,
-                        audioPath = metadata.audioFile?.absolutePath ?: existing.audioPath
-                    )
+            // Save extracted metadata & transcript BEFORE calling the LLM so zero progress is lost on 429
+            val preSaveEntity = existing?.let {
+                val base = it.copy(
+                    creatorHandle = cleanHandle ?: it.creatorHandle,
+                    caption = cleanCaption ?: it.caption,
+                    thumbnailUrl = metadata.thumbnailUrl ?: it.thumbnailUrl,
+                    transcript = transcriptOutcome.text,
+                    transcriptNote = transcriptOutcome.note,
+                    audioPath = metadata.audioFile?.absolutePath ?: it.audioPath,
+                    title = it.title ?: cleanCaption?.take(60)?.ifBlank { null } ?: cleanHandle?.let { h -> "Reel by $h" }
                 )
+                val preFolderId = if (it.isFolderManual && it.folderId != null) {
+                    it.folderId
+                } else {
+                    FolderAutoRouter.resolveFolderId(base, availableFolders)
+                }
+                base.copy(folderId = preFolderId)
+            }
+            if (preSaveEntity != null) {
+                dao.update(preSaveEntity)
             }
 
             val summarizationEngine = dispatcher.resolveSummarizationEngine(currentPrefs)
             val summaryResult = summarizationEngine.summarize(cleanCaption, transcript, availableFolders)
 
             val summary = summaryResult.getOrElse { originalErr ->
-                return handleError(reelId, "Processing failed: ${originalErr.message}")
+                val errMsg = originalErr.message ?: "Unknown summarization error"
+                if (ApiRateLimiter.isRateLimitMessage(errMsg)) {
+                    val isDaily = ApiRateLimiter.isDailyQuotaExhausted(errMsg)
+                    if (!isDaily && runAttemptCount < 2) {
+                        dao.updateStatus(reelId, IngestionStatus.QUEUED, "Rate limited — retrying automatically shortly.")
+                        return Result.retry()
+                    }
+                    // Daily limit reached (or retries exhausted): preserve extracted reel cleanly in its auto-routed folder
+                    if (preSaveEntity != null) {
+                        val fallbackTags = FolderAutoRouter.normalizeTags(
+                            rawTags = emptyList(),
+                            folders = availableFolders,
+                            targetFolderId = preSaveEntity.folderId
+                        )
+                        dao.update(
+                            preSaveEntity.copy(
+                                tagsJson = Json.encodeToString(fallbackTags),
+                                oneLineSummary = cleanCaption?.take(180)?.ifBlank { null },
+                                status = IngestionStatus.FAILED,
+                                errorMessage = if (isDaily) {
+                                    "Daily API limit reached. Saved locally — tap Retry AI later."
+                                } else {
+                                    "API rate limit reached. Saved locally — tap Retry AI shortly."
+                                }
+                            )
+                        )
+                        return Result.failure()
+                    }
+                }
+                return handleError(reelId, "Processing failed: $errMsg")
             }
 
             // Step 4: Persist finalized entity in Room DB

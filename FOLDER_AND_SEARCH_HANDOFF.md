@@ -1,7 +1,7 @@
 # Reel Library — Folders, Multi-Tag Search & Static State Handoff
 
 > **Branch**: `release/v1.2.8` (tag `v1.2.8`)  
-> **Status**: **RELEASED & INSTALLED (`v1.2.8`, `versionCode=10`)**. All 66 unit tests passed, `lintVitalRelease` passed, R8-minified signed APK installed on `SM-S942B` preserving existing data, and committed/tagged locally as `v1.2.8`. SHA-256: `f55d7662fa6389dd96f82567f43923c5a2b460ce728409c6f22ada7269d21980`.  
+> **Status**: **RELEASED & INSTALLED (`v1.2.8`, `versionCode=10`)**. All **71/71** unit tests passed, `lintVitalRelease` passed, R8-minified signed APK (including API rate-limit & cost optimizations) installed on `SM-S942B` preserving existing data, and published to GitHub Release `v1.2.8`. SHA-256: `1c654e41a8f4f50f4f1ecf6cf65d4e55d080865116115a26f16cd83e65788dc1`.  
 > **Guardrail reminder**: See [AGENTS.md](AGENTS.md) — **DO NOT modify** the finalized app icon, favicon, logo SVGs, or brand colors (`#F03850` → `#C81466`).
 
 ---

@@ -64,17 +64,13 @@ object SummarizationPrompts {
 
     fun buildSystemPrompt(folders: List<FolderEntity>): String {
         if (folders.isEmpty()) return SYSTEM_PROMPT
-        val catalogLines = folders.joinToString("\n") { folder ->
-            val tags = ReelClassifier.decodeStringList(folder.tagsJson).joinToString(", ")
-            val kind = if (folder.isContentFolder) " [content-only reels]" else ""
-            "- ${folder.name}$kind: [$tags]"
+        // Compact catalog keeps per-request input tokens low on free tiers
+        val catalogLines = folders.joinToString("; ") { folder ->
+            val tags = ReelClassifier.decodeStringList(folder.tagsJson).take(4).joinToString(",")
+            val kind = if (folder.isContentFolder) "*" else ""
+            "${folder.name}$kind[$tags]"
         }
-        return """
-            $SYSTEM_PROMPT
-
-            AVAILABLE FOLDERS AND THEIR GENERAL TAGS (choose "suggested_folder" and prefer "tags" from these):
-            $catalogLines
-        """.trimIndent()
+        return "$SYSTEM_PROMPT\n\nFolders (*=content-only): $catalogLines"
     }
 }
 
@@ -84,6 +80,8 @@ object SummarizationPrompts {
 object SummarizationLimits {
     const val MAX_CLOUD_TRANSCRIPT_CHARS = 12_000
     const val MAX_CLOUD_CAPTION_CHARS = 4_000
+    const val OPTIMAL_CLOUD_TRANSCRIPT_CHARS = 6_000
+    const val OPTIMAL_CLOUD_CAPTION_CHARS = 2_000
     const val RETRY_CLOUD_TRANSCRIPT_CHARS = 4_000
     const val RETRY_CLOUD_CAPTION_CHARS = 1_000
     const val MAX_LOCAL_TRANSCRIPT_CHARS = 4_000
@@ -166,14 +164,14 @@ class GroqSummarizerEngine(
 
                 val systemPrompt = SummarizationPrompts.buildSystemPrompt(folders)
 
-                var currentTranscriptLimit = SummarizationLimits.MAX_CLOUD_TRANSCRIPT_CHARS
-                var currentCaptionLimit = SummarizationLimits.MAX_CLOUD_CAPTION_CHARS
+                var currentTranscriptLimit = SummarizationLimits.OPTIMAL_CLOUD_TRANSCRIPT_CHARS
+                var currentCaptionLimit = SummarizationLimits.OPTIMAL_CLOUD_CAPTION_CHARS
 
                 // Exclusively use Qwen model (free-tier compatible; never fallback/switch to Llama models)
                 val model = "qwen/qwen3.8-27b"
                 var lastError: Exception? = null
 
-                val maxAttempts = 2
+                val maxAttempts = 3
                 for (attempt in 1..maxAttempts) {
                     val userContent = SummarizationLimits.buildUserContent(
                         transcript = cleanTranscript,
@@ -189,7 +187,7 @@ class GroqSummarizerEngine(
                             {"role": "system", "content": ${Json.encodeToString(kotlinx.serialization.serializer(), systemPrompt)}},
                             {"role": "user", "content": ${Json.encodeToString(kotlinx.serialization.serializer(), userContent)}}
                           ],
-                          "max_tokens": 1500,
+                          "max_tokens": 1200,
                           "temperature": 0.2,
                           "response_format": {"type": "json_object"}
                         }
@@ -203,54 +201,73 @@ class GroqSummarizerEngine(
                         .build()
 
                     val startTime = try { android.os.SystemClock.elapsedRealtime() } catch (_: Throwable) { System.currentTimeMillis() }
+                    var retryDelayMs: Long? = null
+                    var stopRetrying = false
                     try {
-                        client.newCall(request).execute().use { response ->
-                            val latency = (try { android.os.SystemClock.elapsedRealtime() } catch (_: Throwable) { System.currentTimeMillis() }) - startTime
-                            val respStr = response.body?.string() ?: ""
-                            if (response.isSuccessful) {
-                                val rootObj = json.decodeFromString<JsonObject>(respStr)
-                                try {
-                                    val usage = rootObj["usage"] as? JsonObject
-                                    val promptTokens = usage?.get("prompt_tokens")?.jsonPrimitive?.longOrNull ?: 0L
-                                    val completionTokens = usage?.get("completion_tokens")?.jsonPrimitive?.longOrNull ?: 0L
-                                    if (promptTokens > 0 || completionTokens > 0) {
-                                        onTokensUsed?.invoke(promptTokens, completionTokens, latency, "Groq LPU ~ Qwen")
+                        ApiRateLimiter.withPacing {
+                            client.newCall(request).execute().use { response ->
+                                val latency = (try { android.os.SystemClock.elapsedRealtime() } catch (_: Throwable) { System.currentTimeMillis() }) - startTime
+                                val respStr = response.body?.string() ?: ""
+                                if (response.isSuccessful) {
+                                    val rootObj = json.decodeFromString<JsonObject>(respStr)
+                                    try {
+                                        val usage = rootObj["usage"] as? JsonObject
+                                        val promptTokens = usage?.get("prompt_tokens")?.jsonPrimitive?.longOrNull ?: 0L
+                                        val completionTokens = usage?.get("completion_tokens")?.jsonPrimitive?.longOrNull ?: 0L
+                                        if (promptTokens > 0 || completionTokens > 0) {
+                                            onTokensUsed?.invoke(promptTokens, completionTokens, latency, "Groq LPU ~ Qwen")
+                                        }
+                                    } catch (e: Exception) {
+                                        // Non-fatal telemetry parsing
                                     }
-                                } catch (e: Exception) {
-                                    // Non-fatal telemetry parsing
-                                }
 
-                                val contentStr = rootObj["choices"]
-                                    ?.let { it as? kotlinx.serialization.json.JsonArray }
-                                    ?.firstOrNull()
-                                    ?.let { it as? JsonObject }
-                                    ?.get("message")
-                                    ?.let { it as? JsonObject }
-                                    ?.get("content")
-                                    ?.let { it as? JsonPrimitive }
-                                    ?.content
+                                    val contentStr = rootObj["choices"]
+                                        ?.let { it as? kotlinx.serialization.json.JsonArray }
+                                        ?.firstOrNull()
+                                        ?.let { it as? JsonObject }
+                                        ?.get("message")
+                                        ?.let { it as? JsonObject }
+                                        ?.get("content")
+                                        ?.let { it as? JsonPrimitive }
+                                        ?.content
 
-                                if (!contentStr.isNullOrBlank()) {
-                                    val cleanedJson = contentStr.trim()
-                                        .removePrefix("```json")
-                                        .removePrefix("```")
-                                        .removeSuffix("```")
-                                        .trim()
-                                    val summary = json.decodeFromString<ReelSummary>(cleanedJson)
-                                    return@withContext Result.success(summary)
+                                    if (!contentStr.isNullOrBlank()) {
+                                        val cleanedJson = contentStr.trim()
+                                            .removePrefix("```json")
+                                            .removePrefix("```")
+                                            .removeSuffix("```")
+                                            .trim()
+                                        val summary = json.decodeFromString<ReelSummary>(cleanedJson)
+                                        return@withPacing Result.success(summary)
+                                    }
+                                } else {
+                                    val isLimit = ApiRateLimiter.isRateLimit(response.code, respStr)
+                                    if (isLimit && ApiRateLimiter.isDailyQuotaExhausted(respStr)) {
+                                        lastError = Exception("Daily API limit reached for Groq ($model) (${response.code}): $respStr")
+                                        stopRetrying = true
+                                    } else if (isLimit || (response.code == 400 && respStr.contains("context_length_exceeded", ignoreCase = true))) {
+                                        currentTranscriptLimit = SummarizationLimits.RETRY_CLOUD_TRANSCRIPT_CHARS
+                                        currentCaptionLimit = SummarizationLimits.RETRY_CLOUD_CAPTION_CHARS
+                                        retryDelayMs = if (isLimit) {
+                                            ApiRateLimiter.parseRetryDelayMs(response.header("Retry-After"), respStr, attempt)
+                                        } else {
+                                            500L
+                                        }
+                                        lastError = Exception("Groq ($model) failed (${response.code}): $respStr")
+                                    } else {
+                                        lastError = Exception("Groq ($model) failed (${response.code}): $respStr")
+                                        stopRetrying = true
+                                    }
                                 }
-                            } else {
-                                // If rate limit (429) or context length error occurred, automatically truncate and backoff
-                                if (response.code == 429 || (response.code == 400 && respStr.contains("context_length_exceeded", ignoreCase = true))) {
-                                    currentTranscriptLimit = SummarizationLimits.RETRY_CLOUD_TRANSCRIPT_CHARS
-                                    currentCaptionLimit = SummarizationLimits.RETRY_CLOUD_CAPTION_CHARS
-                                    kotlinx.coroutines.delay(2000)
-                                }
-                                lastError = Exception("Groq ($model) failed (${response.code}): $respStr")
+                                null
                             }
-                        }
+                        }?.let { return@withContext it }
                     } catch (e: Exception) {
                         lastError = e
+                    }
+                    if (stopRetrying) break
+                    if (retryDelayMs != null && attempt < maxAttempts) {
+                        kotlinx.coroutines.delay(retryDelayMs!!)
                     }
                 }
 
@@ -294,8 +311,8 @@ class OpenAISummarizerEngine(
 
                 val systemPrompt = SummarizationPrompts.buildSystemPrompt(folders)
 
-                var currentTranscriptLimit = SummarizationLimits.MAX_CLOUD_TRANSCRIPT_CHARS
-                var currentCaptionLimit = SummarizationLimits.MAX_CLOUD_CAPTION_CHARS
+                var currentTranscriptLimit = SummarizationLimits.OPTIMAL_CLOUD_TRANSCRIPT_CHARS
+                var currentCaptionLimit = SummarizationLimits.OPTIMAL_CLOUD_CAPTION_CHARS
 
                 var lastError: Exception? = null
 
@@ -366,7 +383,11 @@ class OpenAISummarizerEngine(
                                     return@withContext Result.success(summary)
                                 }
                             } else {
-                                if (response.code == 400 && respStr.contains("context_length_exceeded", ignoreCase = true)) {
+                                if (ApiRateLimiter.isRateLimit(response.code, respStr) && !ApiRateLimiter.isDailyQuotaExhausted(respStr)) {
+                                    currentTranscriptLimit = SummarizationLimits.RETRY_CLOUD_TRANSCRIPT_CHARS
+                                    currentCaptionLimit = SummarizationLimits.RETRY_CLOUD_CAPTION_CHARS
+                                    kotlinx.coroutines.delay(ApiRateLimiter.parseRetryDelayMs(response.header("Retry-After"), respStr, 1))
+                                } else if (response.code == 400 && respStr.contains("context_length_exceeded", ignoreCase = true)) {
                                     currentTranscriptLimit = SummarizationLimits.RETRY_CLOUD_TRANSCRIPT_CHARS
                                     currentCaptionLimit = SummarizationLimits.RETRY_CLOUD_CAPTION_CHARS
                                 }
@@ -417,8 +438,8 @@ class AnthropicClaudeSummarizerEngine(
 
                 val systemPrompt = SummarizationPrompts.buildSystemPrompt(folders)
 
-                var currentTranscriptLimit = SummarizationLimits.MAX_CLOUD_TRANSCRIPT_CHARS
-                var currentCaptionLimit = SummarizationLimits.MAX_CLOUD_CAPTION_CHARS
+                var currentTranscriptLimit = SummarizationLimits.OPTIMAL_CLOUD_TRANSCRIPT_CHARS
+                var currentCaptionLimit = SummarizationLimits.OPTIMAL_CLOUD_CAPTION_CHARS
 
                 var lastError: Exception? = null
 
@@ -484,7 +505,11 @@ class AnthropicClaudeSummarizerEngine(
                                     return@withContext Result.success(summary)
                                 }
                             } else {
-                                if (response.code == 400 && respStr.contains("prompt is too long", ignoreCase = true)) {
+                                if (ApiRateLimiter.isRateLimit(response.code, respStr) && !ApiRateLimiter.isDailyQuotaExhausted(respStr)) {
+                                    currentTranscriptLimit = SummarizationLimits.RETRY_CLOUD_TRANSCRIPT_CHARS
+                                    currentCaptionLimit = SummarizationLimits.RETRY_CLOUD_CAPTION_CHARS
+                                    kotlinx.coroutines.delay(ApiRateLimiter.parseRetryDelayMs(response.header("Retry-After"), respStr, 1))
+                                } else if (response.code == 400 && respStr.contains("prompt is too long", ignoreCase = true)) {
                                     currentTranscriptLimit = SummarizationLimits.RETRY_CLOUD_TRANSCRIPT_CHARS
                                     currentCaptionLimit = SummarizationLimits.RETRY_CLOUD_CAPTION_CHARS
                                 }

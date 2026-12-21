@@ -9,6 +9,7 @@ import com.reel_library.app.data.repository.PreferencesRepository
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import com.reel_library.app.data.model.FolderEntity
 import com.reel_library.app.data.model.ReelSummary
 import java.io.File
 
@@ -53,29 +54,37 @@ class DualEngineDispatcher(
         }
 
         fun makeCloudTranscriptionEngine(): TranscriptionEngine? {
-            return when (prefs.selectedProvider) {
-                com.reel_library.app.data.repository.AIProvider.GROQ -> {
-                    if (prefs.groqApiKey.isNotBlank()) GroqWhisperEngine(prefs.groqApiKey, onAudioTranscribed = onWhisperAudioTranscribed) else null
+            val candidates = buildList {
+                fun addGroq() {
+                    if (prefs.groqApiKey.isNotBlank()) add(GroqWhisperEngine(prefs.groqApiKey, onAudioTranscribed = onWhisperAudioTranscribed))
                 }
-                com.reel_library.app.data.repository.AIProvider.OPENAI -> {
-                    if (prefs.openAIApiKey.isNotBlank()) OpenAIWhisperEngine(prefs.openAIApiKey, model = "whisper-1", onAudioTranscribed = onWhisperAudioTranscribed) else null
+                fun addOpenAI(customName: String = "OpenAI Whisper") {
+                    if (prefs.openAIApiKey.isNotBlank()) add(OpenAIWhisperEngine(prefs.openAIApiKey, model = "whisper-1", name = customName, onAudioTranscribed = onWhisperAudioTranscribed))
                 }
-                com.reel_library.app.data.repository.AIProvider.CLAUDE -> {
-                    if (prefs.openAIApiKey.isNotBlank()) {
-                        OpenAIWhisperEngine(prefs.openAIApiKey, model = "whisper-1", name = "OpenAI Whisper (Claude Hybrid)", onAudioTranscribed = onWhisperAudioTranscribed)
-                    } else if (prefs.groqApiKey.isNotBlank()) {
-                        GroqWhisperEngine(prefs.groqApiKey, onAudioTranscribed = onWhisperAudioTranscribed)
-                    } else null
-                }
-                com.reel_library.app.data.repository.AIProvider.CUSTOM -> {
+                fun addCustom() {
                     if (prefs.customApiKey.isNotBlank() && prefs.customTranscriptionModel.isNotBlank()) {
-                        OpenAIWhisperEngine(prefs.customApiKey, baseUrl = prefs.customBaseUrl, model = prefs.customTranscriptionModel, name = "Custom Whisper", onAudioTranscribed = onWhisperAudioTranscribed)
-                    } else if (prefs.openAIApiKey.isNotBlank()) {
-                        OpenAIWhisperEngine(prefs.openAIApiKey, model = "whisper-1", onAudioTranscribed = onWhisperAudioTranscribed)
-                    } else if (prefs.groqApiKey.isNotBlank()) {
-                        GroqWhisperEngine(prefs.groqApiKey, onAudioTranscribed = onWhisperAudioTranscribed)
-                    } else null
+                        add(OpenAIWhisperEngine(prefs.customApiKey, baseUrl = prefs.customBaseUrl, model = prefs.customTranscriptionModel, name = "Custom Whisper", onAudioTranscribed = onWhisperAudioTranscribed))
+                    }
                 }
+                when (prefs.selectedProvider) {
+                    com.reel_library.app.data.repository.AIProvider.GROQ -> {
+                        addGroq(); addOpenAI(); addCustom()
+                    }
+                    com.reel_library.app.data.repository.AIProvider.OPENAI -> {
+                        addOpenAI(); addGroq(); addCustom()
+                    }
+                    com.reel_library.app.data.repository.AIProvider.CLAUDE -> {
+                        addOpenAI("OpenAI Whisper (Claude Hybrid)"); addGroq(); addCustom()
+                    }
+                    com.reel_library.app.data.repository.AIProvider.CUSTOM -> {
+                        addCustom(); addOpenAI(); addGroq()
+                    }
+                }
+            }
+            return when (candidates.size) {
+                0 -> null
+                1 -> candidates.first()
+                else -> FallbackTranscriptionEngine(candidates.first(), candidates.drop(1))
             }
         }
 
@@ -127,28 +136,49 @@ class DualEngineDispatcher(
         }
 
         fun makeCloudSummarizerEngine(): SummarizationEngine? {
-            return when (prefs.selectedProvider) {
-                com.reel_library.app.data.repository.AIProvider.GROQ -> {
-                    if (prefs.groqApiKey.isNotBlank()) GroqSummarizerEngine(prefs.groqApiKey, onTokensUsed = onTokensUsed) else null
+            val candidates = buildList {
+                fun addGroq() {
+                    if (prefs.groqApiKey.isNotBlank()) add(GroqSummarizerEngine(prefs.groqApiKey, onTokensUsed = onTokensUsed))
                 }
-                com.reel_library.app.data.repository.AIProvider.OPENAI -> {
-                    if (prefs.openAIApiKey.isNotBlank()) OpenAISummarizerEngine(prefs.openAIApiKey, candidateModels = listOf("gpt-4o-mini", "gpt-4o"), name = "OpenAI", onTokensUsed = onTokensUsed) else null
+                fun addOpenAI() {
+                    if (prefs.openAIApiKey.isNotBlank()) add(OpenAISummarizerEngine(prefs.openAIApiKey, candidateModels = listOf("gpt-4o-mini", "gpt-4o"), name = "OpenAI", onTokensUsed = onTokensUsed))
                 }
-                com.reel_library.app.data.repository.AIProvider.CLAUDE -> {
-                    if (prefs.claudeApiKey.isNotBlank()) AnthropicClaudeSummarizerEngine(prefs.claudeApiKey, onTokensUsed = onTokensUsed) else null
+                fun addClaude() {
+                    if (prefs.claudeApiKey.isNotBlank()) add(AnthropicClaudeSummarizerEngine(prefs.claudeApiKey, onTokensUsed = onTokensUsed))
                 }
-                com.reel_library.app.data.repository.AIProvider.CUSTOM -> {
+                fun addCustom() {
                     val model = prefs.customSummarizerModel.ifBlank { "deepseek/deepseek-chat" }
                     if (prefs.customApiKey.isNotBlank()) {
-                        OpenAISummarizerEngine(
-                            apiKey = prefs.customApiKey,
-                            baseUrl = prefs.customBaseUrl,
-                            candidateModels = listOf(model),
-                            name = "Custom ($model)",
-                            onTokensUsed = onTokensUsed
+                        add(
+                            OpenAISummarizerEngine(
+                                apiKey = prefs.customApiKey,
+                                baseUrl = prefs.customBaseUrl,
+                                candidateModels = listOf(model),
+                                name = "Custom ($model)",
+                                onTokensUsed = onTokensUsed
+                            )
                         )
-                    } else null
+                    }
                 }
+                when (prefs.selectedProvider) {
+                    com.reel_library.app.data.repository.AIProvider.GROQ -> {
+                        addGroq(); addOpenAI(); addClaude(); addCustom()
+                    }
+                    com.reel_library.app.data.repository.AIProvider.OPENAI -> {
+                        addOpenAI(); addGroq(); addClaude(); addCustom()
+                    }
+                    com.reel_library.app.data.repository.AIProvider.CLAUDE -> {
+                        addClaude(); addOpenAI(); addGroq(); addCustom()
+                    }
+                    com.reel_library.app.data.repository.AIProvider.CUSTOM -> {
+                        addCustom(); addGroq(); addOpenAI(); addClaude()
+                    }
+                }
+            }
+            return when (candidates.size) {
+                0 -> null
+                1 -> candidates.first()
+                else -> FallbackSummarizerEngine(candidates.first(), candidates.drop(1))
             }
         }
 
@@ -213,6 +243,55 @@ class FailingSummarizerEngine(private val reason: String) : SummarizationEngine 
     override val name: String = "Summarizer Engine Error"
     override suspend fun summarize(caption: String?, transcript: String): Result<ReelSummary> {
         return Result.failure(IllegalStateException(reason))
+    }
+}
+
+/**
+ * Automatically fails over to backup configured cloud providers when the primary
+ * hits a 429 rate limit or daily quota error (zero extra calls on normal success).
+ */
+class FallbackTranscriptionEngine(
+    val primary: TranscriptionEngine,
+    val backups: List<TranscriptionEngine>
+) : TranscriptionEngine {
+    override val name: String = primary.name
+
+    override suspend fun transcribe(audioFile: File): Result<String> {
+        val primaryResult = primary.transcribe(audioFile)
+        if (primaryResult.isSuccess) return primaryResult
+        val errMsg = primaryResult.exceptionOrNull()?.message
+        if (!ApiRateLimiter.isRateLimitMessage(errMsg)) return primaryResult
+        for (backup in backups) {
+            val res = backup.transcribe(audioFile)
+            if (res.isSuccess) return res
+        }
+        return primaryResult
+    }
+}
+
+class FallbackSummarizerEngine(
+    val primary: SummarizationEngine,
+    val backups: List<SummarizationEngine>
+) : SummarizationEngine {
+    override val name: String = primary.name
+
+    override suspend fun summarize(caption: String?, transcript: String): Result<ReelSummary> =
+        summarize(caption, transcript, emptyList())
+
+    override suspend fun summarize(
+        caption: String?,
+        transcript: String,
+        folders: List<FolderEntity>
+    ): Result<ReelSummary> {
+        val primaryResult = primary.summarize(caption, transcript, folders)
+        if (primaryResult.isSuccess) return primaryResult
+        val errMsg = primaryResult.exceptionOrNull()?.message
+        if (!ApiRateLimiter.isRateLimitMessage(errMsg)) return primaryResult
+        for (backup in backups) {
+            val res = backup.summarize(caption, transcript, folders)
+            if (res.isSuccess) return res
+        }
+        return primaryResult
     }
 }
 

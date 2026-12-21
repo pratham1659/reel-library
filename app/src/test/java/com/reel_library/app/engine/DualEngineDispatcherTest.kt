@@ -85,8 +85,10 @@ class DualEngineDispatcherTest {
         val summarizer = dispatcher.resolveSummarizationEngine(prefsWithOpenAI)
         val transcription = dispatcher.resolveTranscriptionEngine(prefsWithOpenAI)
 
-        assertTrue("Expected AnthropicClaudeSummarizerEngine, got ${summarizer::class.simpleName}", summarizer is AnthropicClaudeSummarizerEngine)
+        val primarySummarizer = if (summarizer is FallbackSummarizerEngine) summarizer.primary else summarizer
+        assertTrue("Expected AnthropicClaudeSummarizerEngine, got ${primarySummarizer::class.simpleName}", primarySummarizer is AnthropicClaudeSummarizerEngine)
         assertEquals("Anthropic Claude (3.5)", summarizer.name)
+        assertTrue("Expected OpenAI backup when both keys are set", summarizer is FallbackSummarizerEngine && summarizer.backups.any { it is OpenAISummarizerEngine })
 
         assertTrue("Expected OpenAIWhisperEngine for Claude hybrid audio, got ${transcription::class.simpleName}", transcription is OpenAIWhisperEngine)
         assertEquals("OpenAI Whisper (Claude Hybrid)", transcription.name)
