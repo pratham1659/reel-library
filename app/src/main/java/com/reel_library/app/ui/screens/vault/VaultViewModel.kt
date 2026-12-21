@@ -62,6 +62,7 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
     private val db = AppDatabase.getInstance(application)
     private val dao = db.reelDao()
     private val folderDao = db.folderDao()
+    private val tokenUsageDao = db.tokenUsageDao()
     private val preferencesRepo = com.reel_library.app.data.repository.PreferencesRepository(application)
 
     val preferences: StateFlow<com.reel_library.app.data.repository.AppPreferences> = preferencesRepo.preferencesFlow.stateIn(
@@ -69,6 +70,29 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
         started = SharingStarted.WhileSubscribed(5000),
         initialValue = com.reel_library.app.data.repository.AppPreferences()
     )
+
+    val todayDateString = MutableStateFlow(preferencesRepo.getTodayDateString())
+
+    fun refreshTodayDate() {
+        val today = preferencesRepo.getTodayDateString()
+        if (todayDateString.value != today) {
+            todayDateString.value = today
+        }
+    }
+
+    fun acknowledgeGroqUsageWarning(thresholdPercent: Int) {
+        viewModelScope.launch {
+            preferencesRepo.acknowledgeGroqUsageWarning(thresholdPercent)
+        }
+    }
+
+    val todayGroqUsage: StateFlow<com.reel_library.app.data.model.DailyGroqUsage> = todayDateString
+        .flatMapLatest { dateStr -> tokenUsageDao.getGroqUsageForDate(dateStr) }
+        .stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.WhileSubscribed(5000),
+            initialValue = com.reel_library.app.data.model.DailyGroqUsage()
+        )
 
     val searchQuery = MutableStateFlow("")
     val isSearchActive = MutableStateFlow(false)

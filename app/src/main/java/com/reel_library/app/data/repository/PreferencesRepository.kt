@@ -186,7 +186,19 @@ data class AppPreferences(
     val localPromptTokens: Long = 0L,
     val localCompletionTokens: Long = 0L,
     val localGemmaCallsCount: Long = 0L,
-    val localWhisperCallsCount: Long = 0L
+    val localWhisperCallsCount: Long = 0L,
+    // Live Groq RPD headers (per model, keyed by yyyy-MM-dd date string)
+    val groqWhisperRpdLimit: Int? = null,
+    val groqWhisperRpdRemaining: Int? = null,
+    val groqWhisperRpdReset: String = "",
+    val groqWhisperRpdDate: String = "",
+    val groqQwenRpdLimit: Int? = null,
+    val groqQwenRpdRemaining: Int? = null,
+    val groqQwenRpdReset: String = "",
+    val groqQwenRpdDate: String = "",
+    // Daily 50% / 90% quota warning acknowledgement dates (yyyy-MM-dd)
+    val groqWarning50AckDate: String = "",
+    val groqWarning90AckDate: String = ""
 )
 
 class PreferencesRepository(private val context: Context) {
@@ -288,6 +300,18 @@ class PreferencesRepository(private val context: Context) {
         val LOCAL_COMPLETION_TOKENS = longPreferencesKey("local_completion_tokens")
         val LOCAL_GEMMA_CALLS_COUNT = longPreferencesKey("local_gemma_calls_count")
         val LOCAL_WHISPER_CALLS_COUNT = longPreferencesKey("local_whisper_calls_count")
+
+        // Live Groq RPD Header Keys (per model)
+        val GROQ_WHISPER_RPD_LIMIT = longPreferencesKey("groq_whisper_rpd_limit")
+        val GROQ_WHISPER_RPD_REMAINING = longPreferencesKey("groq_whisper_rpd_remaining")
+        val GROQ_WHISPER_RPD_RESET = stringPreferencesKey("groq_whisper_rpd_reset")
+        val GROQ_WHISPER_RPD_DATE = stringPreferencesKey("groq_whisper_rpd_date")
+        val GROQ_QWEN_RPD_LIMIT = longPreferencesKey("groq_qwen_rpd_limit")
+        val GROQ_QWEN_RPD_REMAINING = longPreferencesKey("groq_qwen_rpd_remaining")
+        val GROQ_QWEN_RPD_RESET = stringPreferencesKey("groq_qwen_rpd_reset")
+        val GROQ_QWEN_RPD_DATE = stringPreferencesKey("groq_qwen_rpd_date")
+        val GROQ_WARNING_50_ACK_DATE = stringPreferencesKey("groq_warning_50_ack_date")
+        val GROQ_WARNING_90_ACK_DATE = stringPreferencesKey("groq_warning_90_ack_date")
     }
 
     init {
@@ -461,7 +485,17 @@ class PreferencesRepository(private val context: Context) {
             localPromptTokens = preferences[PreferencesKeys.LOCAL_PROMPT_TOKENS] ?: 0L,
             localCompletionTokens = preferences[PreferencesKeys.LOCAL_COMPLETION_TOKENS] ?: 0L,
             localGemmaCallsCount = preferences[PreferencesKeys.LOCAL_GEMMA_CALLS_COUNT] ?: 0L,
-            localWhisperCallsCount = preferences[PreferencesKeys.LOCAL_WHISPER_CALLS_COUNT] ?: 0L
+            localWhisperCallsCount = preferences[PreferencesKeys.LOCAL_WHISPER_CALLS_COUNT] ?: 0L,
+            groqWhisperRpdLimit = preferences[PreferencesKeys.GROQ_WHISPER_RPD_LIMIT]?.toInt(),
+            groqWhisperRpdRemaining = preferences[PreferencesKeys.GROQ_WHISPER_RPD_REMAINING]?.toInt(),
+            groqWhisperRpdReset = preferences[PreferencesKeys.GROQ_WHISPER_RPD_RESET] ?: "",
+            groqWhisperRpdDate = preferences[PreferencesKeys.GROQ_WHISPER_RPD_DATE] ?: "",
+            groqQwenRpdLimit = preferences[PreferencesKeys.GROQ_QWEN_RPD_LIMIT]?.toInt(),
+            groqQwenRpdRemaining = preferences[PreferencesKeys.GROQ_QWEN_RPD_REMAINING]?.toInt(),
+            groqQwenRpdReset = preferences[PreferencesKeys.GROQ_QWEN_RPD_RESET] ?: "",
+            groqQwenRpdDate = preferences[PreferencesKeys.GROQ_QWEN_RPD_DATE] ?: "",
+            groqWarning50AckDate = preferences[PreferencesKeys.GROQ_WARNING_50_ACK_DATE] ?: "",
+            groqWarning90AckDate = preferences[PreferencesKeys.GROQ_WARNING_90_ACK_DATE] ?: ""
         )
     }
 
@@ -926,6 +960,38 @@ class PreferencesRepository(private val context: Context) {
     suspend fun setGroqWhisperOutputWords(words: Long) {
         context.dataStore.edit { preferences ->
             preferences[PreferencesKeys.GROQ_WHISPER_OUTPUT_WORDS] = words
+        }
+    }
+
+    suspend fun recordGroqRateLimit(
+        isWhisper: Boolean,
+        info: com.reel_library.app.engine.GroqRateLimitInfo
+    ) {
+        val today = getTodayDateString()
+        context.dataStore.edit { preferences ->
+            if (isWhisper) {
+                info.limitRequestsPerDay?.let { preferences[PreferencesKeys.GROQ_WHISPER_RPD_LIMIT] = it.toLong() }
+                info.remainingRequestsPerDay?.let { preferences[PreferencesKeys.GROQ_WHISPER_RPD_REMAINING] = it.toLong() }
+                info.resetIn?.let { preferences[PreferencesKeys.GROQ_WHISPER_RPD_RESET] = it }
+                preferences[PreferencesKeys.GROQ_WHISPER_RPD_DATE] = today
+            } else {
+                info.limitRequestsPerDay?.let { preferences[PreferencesKeys.GROQ_QWEN_RPD_LIMIT] = it.toLong() }
+                info.remainingRequestsPerDay?.let { preferences[PreferencesKeys.GROQ_QWEN_RPD_REMAINING] = it.toLong() }
+                info.resetIn?.let { preferences[PreferencesKeys.GROQ_QWEN_RPD_RESET] = it }
+                preferences[PreferencesKeys.GROQ_QWEN_RPD_DATE] = today
+            }
+        }
+    }
+
+    suspend fun acknowledgeGroqUsageWarning(thresholdPercent: Int) {
+        val today = getTodayDateString()
+        context.dataStore.edit { preferences ->
+            if (thresholdPercent >= 90) {
+                preferences[PreferencesKeys.GROQ_WARNING_90_ACK_DATE] = today
+                preferences[PreferencesKeys.GROQ_WARNING_50_ACK_DATE] = today
+            } else if (thresholdPercent >= 50) {
+                preferences[PreferencesKeys.GROQ_WARNING_50_ACK_DATE] = today
+            }
         }
     }
 }

@@ -45,6 +45,18 @@ class DualEngineDispatcher(
         }
     }
 
+    private val onGroqWhisperRateLimit: (GroqRateLimitInfo) -> Unit = { info ->
+        scope.launch {
+            preferencesRepo.recordGroqRateLimit(isWhisper = true, info = info)
+        }
+    }
+
+    private val onGroqQwenRateLimit: (GroqRateLimitInfo) -> Unit = { info ->
+        scope.launch {
+            preferencesRepo.recordGroqRateLimit(isWhisper = false, info = info)
+        }
+    }
+
     fun resolveTranscriptionEngine(prefs: AppPreferences): TranscriptionEngine {
         val whisperPath = prefs.whisperModelPath
         val whisperFile = if (!whisperPath.isNullOrBlank() && File(whisperPath).exists()) {
@@ -56,7 +68,13 @@ class DualEngineDispatcher(
         fun makeCloudTranscriptionEngine(): TranscriptionEngine? {
             val candidates = buildList {
                 fun addGroq() {
-                    if (prefs.groqApiKey.isNotBlank()) add(GroqWhisperEngine(prefs.groqApiKey, onAudioTranscribed = onWhisperAudioTranscribed))
+                    if (prefs.groqApiKey.isNotBlank()) add(
+                        GroqWhisperEngine(
+                            apiKey = prefs.groqApiKey,
+                            onAudioTranscribed = onWhisperAudioTranscribed,
+                            onRateLimitUpdated = onGroqWhisperRateLimit
+                        )
+                    )
                 }
                 fun addOpenAI(customName: String = "OpenAI Whisper") {
                     if (prefs.openAIApiKey.isNotBlank()) add(OpenAIWhisperEngine(prefs.openAIApiKey, model = "whisper-1", name = customName, onAudioTranscribed = onWhisperAudioTranscribed))
@@ -138,7 +156,13 @@ class DualEngineDispatcher(
         fun makeCloudSummarizerEngine(): SummarizationEngine? {
             val candidates = buildList {
                 fun addGroq() {
-                    if (prefs.groqApiKey.isNotBlank()) add(GroqSummarizerEngine(prefs.groqApiKey, onTokensUsed = onTokensUsed))
+                    if (prefs.groqApiKey.isNotBlank()) add(
+                        GroqSummarizerEngine(
+                            apiKey = prefs.groqApiKey,
+                            onTokensUsed = onTokensUsed,
+                            onRateLimitUpdated = onGroqQwenRateLimit
+                        )
+                    )
                 }
                 fun addOpenAI() {
                     if (prefs.openAIApiKey.isNotBlank()) add(OpenAISummarizerEngine(prefs.openAIApiKey, candidateModels = listOf("gpt-4o-mini", "gpt-4o"), name = "OpenAI", onTokensUsed = onTokensUsed))

@@ -134,7 +134,8 @@ interface SummarizationEngine {
 class GroqSummarizerEngine(
     private val apiKey: String,
     private val client: OkHttpClient = OkHttpClient(),
-    private val onTokensUsed: ((promptTokens: Long, completionTokens: Long, latencyMs: Long, provider: String) -> Unit)? = null
+    private val onTokensUsed: ((promptTokens: Long, completionTokens: Long, latencyMs: Long, provider: String) -> Unit)? = null,
+    private val onRateLimitUpdated: ((GroqRateLimitInfo) -> Unit)? = null
 ) : SummarizationEngine {
 
     override val name: String = "Groq LPU (High Speed Cloud)"
@@ -207,6 +208,11 @@ class GroqSummarizerEngine(
                         ApiRateLimiter.withPacing {
                             client.newCall(request).execute().use { response ->
                                 val latency = (try { android.os.SystemClock.elapsedRealtime() } catch (_: Throwable) { System.currentTimeMillis() }) - startTime
+                                ApiRateLimiter.parseGroqRateLimitHeaders(
+                                    limitRequests = response.header("x-ratelimit-limit-requests"),
+                                    remainingRequests = response.header("x-ratelimit-remaining-requests"),
+                                    resetRequests = response.header("x-ratelimit-reset-requests")
+                                )?.let { onRateLimitUpdated?.invoke(it) }
                                 val respStr = response.body?.string() ?: ""
                                 if (response.isSuccessful) {
                                     val rootObj = json.decodeFromString<JsonObject>(respStr)

@@ -143,4 +143,82 @@ object ApiRateLimiter {
             lower.contains("unexpected end of stream") ||
             lower.contains("eofexception")
     }
+
+    /**
+     * Parses Groq's `x-ratelimit-*-requests` HTTP response headers (Requests Per Day / RPD).
+     * Returns null if neither limit nor remaining is present.
+     */
+    fun parseGroqRateLimitHeaders(
+        limitRequests: String?,
+        remainingRequests: String?,
+        resetRequests: String?
+    ): GroqRateLimitInfo? {
+        val limit = limitRequests?.trim()?.toIntOrNull()?.takeIf { it > 0 }
+        val remaining = remainingRequests?.trim()?.toIntOrNull()?.takeIf { it >= 0 }
+        val reset = resetRequests?.trim()?.takeIf { it.isNotBlank() }
+        if (limit == null && remaining == null) return null
+        return GroqRateLimitInfo(
+            limitRequestsPerDay = limit,
+            remainingRequestsPerDay = remaining,
+            resetIn = reset
+        )
+    }
+
+    /**
+     * Evaluates whether the 50% or 90% daily Groq quota warning dialog should be shown.
+     * Uses Groq's live `x-ratelimit-*-requests` headers and picks whichever model has the highest usage.
+     */
+    fun evaluateGroqUsageWarning(
+        whisperLimit: Int?,
+        whisperRemaining: Int?,
+        qwenLimit: Int?,
+        qwenRemaining: Int?,
+        ack50Today: Boolean,
+        ack90Today: Boolean
+    ): GroqUsageWarning? {
+        data class ModelStat(val label: String, val limit: Int, val remaining: Int) {
+            val used: Int = (limit - remaining).coerceIn(0, limit)
+            val usedPercent: Int = ((used.toLong() * 100L) / limit.toLong()).toInt().coerceIn(0, 100)
+        }
+
+        val candidates = buildList {
+            if (whisperLimit != null && whisperLimit > 0 && whisperRemaining != null) {
+                add(ModelStat("Whisper (Audio)", whisperLimit, whisperRemaining.coerceAtLeast(0)))
+            }
+            if (qwenLimit != null && qwenLimit > 0 && qwenRemaining != null) {
+                add(ModelStat("Qwen (Summary)", qwenLimit, qwenRemaining.coerceAtLeast(0)))
+            }
+        }
+        val highest = candidates.maxByOrNull { it.usedPercent } ?: return null
+
+        val threshold = when {
+            highest.usedPercent >= 90 && !ack90Today -> 90
+            highest.usedPercent >= 50 && highest.usedPercent < 90 && !ack50Today -> 50
+            else -> return null
+        }
+
+        return GroqUsageWarning(
+            thresholdPercent = threshold,
+            modelLabel = highest.label,
+            usedPercent = highest.usedPercent,
+            usedCalls = highest.used,
+            limitCalls = highest.limit,
+            remainingCalls = highest.remaining
+        )
+    }
 }
+
+data class GroqRateLimitInfo(
+    val limitRequestsPerDay: Int? = null,
+    val remainingRequestsPerDay: Int? = null,
+    val resetIn: String? = null
+)
+
+data class GroqUsageWarning(
+    val thresholdPercent: Int,
+    val modelLabel: String,
+    val usedPercent: Int,
+    val usedCalls: Int,
+    val limitCalls: Int,
+    val remainingCalls: Int
+)

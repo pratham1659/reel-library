@@ -29,3 +29,12 @@ data class TokenPeriodAggregate(
     val requestCount: Int,
     val avgLatencyMs: Long
 )
+
+data class DailyGroqUsage(
+    val totalCalls: Int = 0,
+    val whisperCalls: Int = 0,
+    val qwenCalls: Int = 0,
+    val totalTokens: Long = 0L,
+    val promptTokens: Long = 0L,
+    val completionTokens: Long = 0L
+)
