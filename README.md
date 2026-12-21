@@ -1,6 +1,6 @@
 # Reel Library 📱⚡
 
-[![Release](https://img.shields.io/badge/Release-v1.2.7-orange.svg)](https://github.com/pratham1659/reel-library/releases/tag/v1.2.7)
+[![Release](https://img.shields.io/badge/Release-v1.2.8-orange.svg)](https://github.com/pratham1659/reel-library/releases/tag/v1.2.8)
 [![Android](https://img.shields.io/badge/Platform-Android_8.0+_(API_26--36)-3DDC84?logo=android&logoColor=white)](https://developer.android.com)
 [![iOS](https://img.shields.io/badge/Platform-iOS_17.0+-000000?logo=apple&logoColor=white)](https://developer.apple.com/ios/)
 [![iPadOS](https://img.shields.io/badge/Platform-iPadOS_17.0+-000000?logo=apple&logoColor=white)](https://developer.apple.com/ipados/)
@@ -20,7 +20,7 @@ A modern, open-source native Android & iOS mobile application built with Kotlin,
 
 Get the latest signed APK directly from the [Releases](https://github.com/pratham1659/reel-library/releases) tab.
 
-- **Direct Download**: [`ReelLibrary-release-v1.2.7.apk`](https://github.com/pratham1659/reel-library/releases/download/v1.2.7/ReelLibrary-release-v1.2.7.apk)
+- **Direct Download**: [`ReelLibrary-release-v1.2.8.apk`](https://github.com/pratham1659/reel-library/releases/download/v1.2.8/ReelLibrary-release-v1.2.8.apk)
 - **Official Website**: [https://reel-library.web.app](https://reel-library.web.app)
 
 ### Verification (SHA-256 Checksum)
@@ -28,12 +28,12 @@ Get the latest signed APK directly from the [Releases](https://github.com/pratha
 To ensure the downloaded APK has not been tampered with and matches the official build:
 
 ```bash
-sha256sum ReelLibrary-release-v1.2.7.apk
+sha256sum ReelLibrary-release-v1.2.8.apk
 ```
 
-**Official Release v1.2.7 SHA-256 Hash**:
+**Official Release v1.2.8 SHA-256 Hash**:
 ```text
-ff67c0531a8420de868a16afa131a91eb418042148cb3047cf73028cbf99f672  ReelLibrary-release-v1.2.7.apk
+1c654e41a8f4f50f4f1ecf6cf65d4e55d080865116115a26f16cd83e65788dc1  ReelLibrary-release-v1.2.8.apk
 ```
 
 Every GitHub release also includes an attached `SHA256SUMS.txt` file so you can verify integrity automatically:
@@ -96,7 +96,7 @@ cd reel-library
    ```bash
    ./gradlew assembleRelease
    ```
-   The compiled APK will be output to `app/build/outputs/apk/release/ReelLibrary-release-v1.2.7.apk`.
+   The compiled APK will be output to `app/build/outputs/apk/release/ReelLibrary-release-v1.2.8.apk`.
 
 ### iOS & iPadOS Build
 1. **Prerequisites**: macOS 14.0+, Xcode 15.0+ or 16.0+ (Swift 6.0), and XcodeGen (`brew install xcodegen`).
@@ -170,8 +170,8 @@ flowchart TD
 
 | Platform | Target Artifact | Location | Packaging & Signing Scheme |
 | :--- | :--- | :--- | :--- |
-| **Android** | `ReelLibrary-release-v1.2.7.apk` | GitHub release v1.2.7 | APK Signature Scheme v1 + v2 + v3 |
-| **iOS / iPadOS** | `ReelLibrary-v1.2.7.ipa` | GitHub release v1.2.7 | Apple Development (registered devices) |
+| **Android** | `ReelLibrary-release-v1.2.8.apk` | GitHub release v1.2.8 | APK Signature Scheme v1 + v2 + v3 |
+| **iOS / iPadOS** | `ReelLibrary-v1.2.8.ipa` | GitHub release v1.2.8 | Apple Development (registered devices) |
 
 ---
 

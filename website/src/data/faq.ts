@@ -14,7 +14,7 @@ export const faqList: FaqItem[] = [
   },
   {
     question: "How do I verify the SHA-256 checksum of the downloaded APK?",
-    answer: "Run `sha256sum ReelLibrary-release-v1.2.7.apk` in your terminal. Compare the output to our official published hash: ff67c0531a8420de868a16afa131a91eb418042148cb3047cf73028cbf99f672. Every GitHub Release also includes an attached SHA256SUMS.txt file for automated verification (`sha256sum -c SHA256SUMS.txt`)."
+    answer: "Run `sha256sum ReelLibrary-release-v1.2.8.apk` in your terminal. Compare the output to our official published hash: 1c654e41a8f4f50f4f1ecf6cf65d4e55d080865116115a26f16cd83e65788dc1. Every GitHub Release also includes an attached SHA256SUMS.txt file for automated verification (`sha256sum -c SHA256SUMS.txt`)."
   },
   {
     question: "What Android permissions does Reel Library declare, and why?",

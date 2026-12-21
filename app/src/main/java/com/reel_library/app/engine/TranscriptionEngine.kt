@@ -84,95 +84,67 @@ class GroqWhisperEngine(
                 )
                 .build()
 
-            val request = Request.Builder()
-                .url("https://api.groq.com/openai/v1/audio/transcriptions")
-                .addHeader("Authorization", "Bearer ${apiKey.trim()}")
-                .post(requestBody)
-                .build()
+            var lastError: Exception? = null
+            val maxAttempts = 2
+            for (attempt in 1..maxAttempts) {
+                val request = Request.Builder()
+                    .url("https://api.groq.com/openai/v1/audio/transcriptions")
+                    .addHeader("Authorization", "Bearer ${apiKey.trim()}")
+                    .post(requestBody)
+                    .build()
 
-            client.newCall(request).execute().use { response ->
-                val latency = System.currentTimeMillis() - startTime
-                if (!response.isSuccessful) {
-                    val errorBody = response.body?.string() ?: "Unknown error"
-                    return@withContext Result.failure(
-                        Exception("Groq Transcription failed (${response.code}): $errorBody")
-                    )
+                val outcome = ApiRateLimiter.withPacing {
+                    client.newCall(request).execute().use { response ->
+                        val latency = System.currentTimeMillis() - startTime
+                        if (!response.isSuccessful) {
+                            val errorBody = response.body?.string() ?: "Unknown error"
+                            val retryAfter = response.header("Retry-After")
+                            Triple(response.code, errorBody, retryAfter) to null
+                        } else {
+                            val responseString = response.body?.string() ?: ""
+                            Triple(response.code, "", null) to (responseString to latency)
+                        }
+                    }
                 }
 
-                val responseString = response.body?.string() ?: ""
-                val parsed = json.decodeFromString<GroqTranscriptionResponse>(responseString)
+                val (meta, successPair) = outcome
+                val (code, errorBody, retryAfter) = meta
+                if (successPair != null) {
+                    val (responseString, latency) = successPair
+                    val parsed = json.decodeFromString<GroqTranscriptionResponse>(responseString)
 
-                // Measure audio seconds
-                val audioDurationMs = try {
-                    val retriever = android.media.MediaMetadataRetriever()
-                    retriever.setDataSource(audioFile.absolutePath)
-                    val time = retriever.extractMetadata(android.media.MediaMetadataRetriever.METADATA_KEY_DURATION)
-                    retriever.release()
-                    time?.toLongOrNull() ?: 0L
-                } catch (_: Exception) {
-                    0L
+                    val audioDurationMs = try {
+                        val retriever = android.media.MediaMetadataRetriever()
+                        retriever.setDataSource(audioFile.absolutePath)
+                        val time = retriever.extractMetadata(android.media.MediaMetadataRetriever.METADATA_KEY_DURATION)
+                        retriever.release()
+                        time?.toLongOrNull() ?: 0L
+                    } catch (_: Exception) {
+                        0L
+                    }
+                    val audioSeconds = (audioDurationMs / 1000L).coerceAtLeast(1L)
+
+                    // Single-call optimization: skip the extra Qwen transliteration request
+                    // (which doubled free-tier Qwen RPM/TPM usage on Hindi reels). The single
+                    // summarization call handles Hinglish/English cleanup alongside summarizing.
+                    val finalizedTranscript = parsed.text.trim()
+                    val wordsTranscribed = finalizedTranscript.split(Regex("""\s+""")).count { it.isNotBlank() }.toLong()
+                    onAudioTranscribed?.invoke(audioSeconds, wordsTranscribed, latency)
+
+                    return@withContext Result.success(finalizedTranscript)
                 }
-                val audioSeconds = (audioDurationMs / 1000L).coerceAtLeast(1L)
 
-                // Ensure transcript conforms to: Hindi -> Hinglish (Roman script), English -> English, Non-English -> English translation
-                val rawTranscript = parsed.text.trim()
-                val finalizedTranscript = formatTranscriptHinglishOrEnglish(rawTranscript, apiKey, client)
-
-                val wordsTranscribed = finalizedTranscript.split(Regex("""\s+""")).count { it.isNotBlank() }.toLong()
-                onAudioTranscribed?.invoke(audioSeconds, wordsTranscribed, latency)
-
-                Result.success(finalizedTranscript)
+                lastError = Exception("Groq Transcription failed ($code): $errorBody")
+                if (ApiRateLimiter.isRateLimit(code, errorBody) && !ApiRateLimiter.isDailyQuotaExhausted(errorBody) && attempt < maxAttempts) {
+                    val waitMs = ApiRateLimiter.parseRetryDelayMs(retryAfter, errorBody, attempt)
+                    kotlinx.coroutines.delay(waitMs)
+                } else {
+                    break
+                }
             }
+            Result.failure(lastError ?: Exception("Groq Transcription failed."))
         } catch (e: Exception) {
             Result.failure(e)
-        }
-    }
-
-    private fun formatTranscriptHinglishOrEnglish(
-        rawText: String,
-        apiKey: String,
-        client: OkHttpClient
-    ): String {
-        if (rawText.isBlank() || apiKey.isBlank()) return rawText
-        val hasDevanagari = rawText.any { it in '\u0900'..'\u097F' }
-        if (!hasDevanagari) {
-            return rawText
-        }
-        return try {
-            val systemPrompt = "You are an expert audio transcription formatter. Follow these strict rules:\n" +
-                    "1. If the content is in Hindi (Devanagari script), transliterate/convert it into natural, fluent HINGLISH using Roman/Latin alphabet (e.g., 'Haan dosto aaj hum baat karenge...'). Keep technical English terms in English.\n" +
-                    "2. If the content is in English, output it in English.\n" +
-                    "3. If the content is in another non-English foreign language, translate it into English.\n" +
-                    "4. Output ONLY the finalized text. Do not add quotes, introductory remarks, or explanations."
-            val payload = """
-                {
-                  "model": "qwen/qwen3.8-27b",
-                  "messages": [
-                    {"role": "system", "content": ${Json.encodeToString(kotlinx.serialization.serializer(), systemPrompt)}},
-                    {"role": "user", "content": ${Json.encodeToString(kotlinx.serialization.serializer(), rawText)}}
-                  ],
-                  "temperature": 0.1,
-                  "max_tokens": 1024
-                }
-            """.trimIndent()
-            val body = payload.toRequestBody("application/json".toMediaType())
-            val req = Request.Builder()
-                .url("https://api.groq.com/openai/v1/chat/completions")
-                .addHeader("Authorization", "Bearer ${apiKey.trim()}")
-                .post(body)
-                .build()
-            client.newCall(req).execute().use { resp ->
-                if (resp.isSuccessful) {
-                    val respStr = resp.body?.string() ?: ""
-                    val root = json.decodeFromString<JsonObject>(respStr)
-                    val content = root["choices"]?.jsonArray?.firstOrNull()?.jsonObject?.get("message")?.jsonObject?.get("content")?.jsonPrimitive?.contentOrNull
-                    if (!content.isNullOrBlank()) content.trim() else rawText
-                } else {
-                    rawText
-                }
-            }
-        } catch (_: Exception) {
-            rawText
         }
     }
 }

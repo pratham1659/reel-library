@@ -24,13 +24,15 @@ object VaultBackupExporter {
 
     suspend fun exportMetadataZip(context: Context): File? = withContext(Dispatchers.IO) {
         try {
-            val dao = AppDatabase.getInstance(context).reelDao()
-            val reels = dao.getAllReelsSync()
+            val db = AppDatabase.getInstance(context)
+            val reels = db.reelDao().getAllReelsSync()
+            val folders = db.folderDao().getAllFoldersSync()
             val exportData = ReelLibraryExport(
-                version = 1,
+                version = 2,
                 exportDate = SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.getDefault()).format(Date()),
                 totalReels = reels.size,
-                reels = reels
+                reels = reels,
+                folders = folders
             )
             val jsonString = Json { prettyPrint = true; ignoreUnknownKeys = true }.encodeToString(exportData)
 

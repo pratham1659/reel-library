@@ -4,6 +4,9 @@ import android.app.Application
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.reel_library.app.data.local.AppDatabase
+import com.reel_library.app.data.model.FolderAutoRouter
+import com.reel_library.app.data.model.FolderDefaults
+import com.reel_library.app.data.model.FolderEntity
 import com.reel_library.app.data.model.GroupBy
 import com.reel_library.app.data.model.IngestionStatus
 import com.reel_library.app.data.model.OrderBy
@@ -13,7 +16,10 @@ import com.reel_library.app.data.model.ReelCleanupPolicy
 import com.reel_library.app.data.model.ReelEntity
 import com.reel_library.app.data.model.ReelSearchMatcher
 import com.reel_library.app.data.model.SortDirection
+import com.reel_library.app.data.model.TagMatchMode
 import com.reel_library.app.data.model.ViewMode
+import com.reel_library.app.ui.screens.vault.components.DrawerFilter
+import com.reel_library.app.ui.screens.vault.components.DrawerSortOrder
 import com.reel_library.app.engine.GroqWhisperEngine
 import com.reel_library.app.engine.OpenAIWhisperEngine
 import com.reel_library.app.engine.TranscriptOutcome
@@ -46,11 +52,17 @@ data class DateGroup(
     val reels: List<ReelEntity>
 )
 
+enum class HomeFeedMode {
+    FOLDERS,
+    REELS
+}
+
 @OptIn(ExperimentalCoroutinesApi::class)
 class VaultViewModel(application: Application) : AndroidViewModel(application) {
 
     private val db = AppDatabase.getInstance(application)
     private val dao = db.reelDao()
+    private val folderDao = db.folderDao()
     private val preferencesRepo = com.reel_library.app.data.repository.PreferencesRepository(application)
 
     val preferences: StateFlow<com.reel_library.app.data.repository.AppPreferences> = preferencesRepo.preferencesFlow.stateIn(
@@ -64,17 +76,224 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
     val isSortMenuOpen = MutableStateFlow(false)
     val isDrawerOpen = MutableStateFlow(false)
 
+    // Persistent Home scroll positions so returning from Reel Detail keeps exact spot
+    var savedGridScrollIndex: Int = 0
+    var savedGridScrollOffset: Int = 0
+    var savedListScrollIndex: Int = 0
+    var savedListScrollOffset: Int = 0
+    var savedFolderGridScrollIndex: Int = 0
+    var savedFolderGridScrollOffset: Int = 0
+    var savedFolderListScrollIndex: Int = 0
+    var savedFolderListScrollOffset: Int = 0
+
+    // Home view mode toggle: defaults to FOLDERS on launch
+    val homeFeedMode = MutableStateFlow(HomeFeedMode.FOLDERS)
+
+    // Persistent Drawer UI state
+    val drawerSearchQuery = MutableStateFlow("")
+    val drawerIsSearchExpanded = MutableStateFlow(false)
+    val drawerIsFilterRowVisible = MutableStateFlow(true)
+    val drawerSelectedFilter = MutableStateFlow(DrawerFilter.ALL)
+    val drawerSortOrder = MutableStateFlow(DrawerSortOrder.NEWEST)
+    val drawerIsCategoryExpanded = MutableStateFlow(true)
+    val drawerSectionMode = MutableStateFlow(HomeFeedMode.FOLDERS)
+
     val orderBy = MutableStateFlow(OrderBy.LAST_UPDATED)
     val sortDirection = MutableStateFlow(SortDirection.DESCENDING)
     val groupBy = MutableStateFlow(GroupBy.DAY)
     val viewMode = MutableStateFlow(ViewMode.GRID)
 
+    // Multi-tag search state (shared across both AI and non-AI search)
+    val selectedTags = MutableStateFlow<Set<String>>(emptySet())
+    val tagMatchMode = MutableStateFlow(TagMatchMode.ANY)
+    val selectedFolderId = MutableStateFlow<Long?>(null)
+    val selectedSource = MutableStateFlow<String?>(null)
+
+    val folders: StateFlow<List<FolderEntity>> = folderDao.getAllFolders()
+        .stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.Eagerly,
+            initialValue = emptyList()
+        )
+
     init {
         viewModelScope.launch(kotlinx.coroutines.Dispatchers.IO) {
             cleanupExpiredNoContentReels()
+            seedFoldersAndBackfillReels()
             ensureContentTagsForExistingReels()
-            reprocessDemoReelsIfNeeded()
+            // Do NOT auto-fire cloud AI reprocessing on every app launch;
+            // it wastes free-tier API quota. Users can trigger Retry/Reprocess manually.
         }
+    }
+
+    suspend fun seedFoldersAndBackfillReels() {
+        try {
+            if (folderDao.count() == 0) {
+                folderDao.insertAll(FolderDefaults.starterEntities())
+            }
+            val currentFolders = folderDao.getAllFoldersSync()
+            if (currentFolders.isEmpty()) return
+
+            val allReels = dao.getAllReelsSync()
+            val validIds = currentFolders.map { it.id }.toSet()
+            var movedCount = 0
+
+            for (reel in allReels) {
+                val needsFolder = reel.folderId == null || reel.folderId !in validIds
+                if (needsFolder && !reel.isFolderManual) {
+                    val resolvedId = FolderAutoRouter.resolveFolderId(reel, currentFolders)
+                    if (resolvedId != null && resolvedId != reel.folderId) {
+                        dao.updateFolder(reel.id, resolvedId, isManual = false)
+                        movedCount++
+                    }
+                }
+            }
+            if (movedCount > 0) {
+                android.util.Log.d("ReelLibrary", "Auto-sorted $movedCount existing reel(s) into folders")
+            }
+        } catch (e: Exception) {
+            android.util.Log.e("ReelLibrary", "seedFoldersAndBackfillReels error", e)
+        }
+    }
+
+    fun autoSortUnassignedReels(onDone: (Int) -> Unit = {}) {
+        viewModelScope.launch(kotlinx.coroutines.Dispatchers.IO) {
+            var count = 0
+            try {
+                val currentFolders = folderDao.getAllFoldersSync()
+                val inboxId = currentFolders.firstOrNull {
+                    it.name.equals(FolderDefaults.INBOX_NAME, ignoreCase = true)
+                }?.id
+                val allReels = dao.getAllReelsSync()
+                for (reel in allReels) {
+                    if (reel.isFolderManual) continue
+                    if (reel.folderId == null || reel.folderId == inboxId) {
+                        val resolvedId = FolderAutoRouter.resolveFolderId(reel, currentFolders)
+                        if (resolvedId != null && resolvedId != reel.folderId) {
+                            dao.updateFolder(reel.id, resolvedId, isManual = false)
+                            count++
+                        }
+                    }
+                }
+            } catch (e: Exception) {
+                android.util.Log.e("ReelLibrary", "autoSortUnassignedReels error", e)
+            }
+            kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) {
+                onDone(count)
+            }
+        }
+    }
+
+    fun createFolder(
+        name: String,
+        iconKey: String,
+        colorHex: String,
+        tags: List<String>,
+        isContentFolder: Boolean = false
+    ) {
+        val cleanName = name.trim()
+        if (cleanName.isBlank()) return
+        val cleanTags = tags.map { it.trim().removePrefix("#") }.filter { it.isNotBlank() }.distinct()
+        viewModelScope.launch(kotlinx.coroutines.Dispatchers.IO) {
+            val nextOrder = (folderDao.getAllFoldersSync().maxOfOrNull { it.sortOrder } ?: 0) + 1
+            folderDao.insert(
+                FolderEntity(
+                    name = cleanName,
+                    iconKey = iconKey,
+                    colorHex = colorHex,
+                    tagsJson = Json.encodeToString(cleanTags),
+                    isContentFolder = isContentFolder,
+                    isDefault = false,
+                    sortOrder = nextOrder
+                )
+            )
+        }
+    }
+
+    fun updateFolder(
+        folder: FolderEntity,
+        name: String,
+        iconKey: String,
+        colorHex: String,
+        tags: List<String>,
+        isContentFolder: Boolean
+    ) {
+        val cleanName = name.trim()
+        if (cleanName.isBlank()) return
+        val cleanTags = tags.map { it.trim().removePrefix("#") }.filter { it.isNotBlank() }.distinct()
+        viewModelScope.launch(kotlinx.coroutines.Dispatchers.IO) {
+            folderDao.update(
+                folder.copy(
+                    name = cleanName,
+                    iconKey = iconKey,
+                    colorHex = colorHex,
+                    tagsJson = Json.encodeToString(cleanTags),
+                    isContentFolder = isContentFolder
+                )
+            )
+        }
+    }
+
+    fun deleteFolder(folder: FolderEntity) {
+        if (folder.isDefault) return
+        viewModelScope.launch(kotlinx.coroutines.Dispatchers.IO) {
+            val inboxId = folderDao.findByName(FolderDefaults.INBOX_NAME)?.id
+            dao.reassignReelsToFolder(folder.id, inboxId)
+            folderDao.deleteById(folder.id)
+            if (selectedFolderId.value == folder.id) {
+                selectedFolderId.value = null
+            }
+        }
+    }
+
+    fun moveReelToFolder(reelId: Long, targetFolderId: Long?) {
+        viewModelScope.launch(kotlinx.coroutines.Dispatchers.IO) {
+            dao.updateFolder(reelId, targetFolderId, isManual = true)
+        }
+    }
+
+    fun moveSelectedReelsToFolder(targetFolderId: Long?) {
+        val ids = selectedReelIds.value.toList()
+        if (ids.isEmpty()) return
+        viewModelScope.launch(kotlinx.coroutines.Dispatchers.IO) {
+            ids.forEach { id ->
+                dao.updateFolder(id, targetFolderId, isManual = true)
+            }
+            clearSelection()
+        }
+    }
+
+    fun onFolderSelected(folderId: Long?) {
+        selectedFolderId.value = if (selectedFolderId.value == folderId) null else folderId
+    }
+
+    fun selectFolderDirect(folderId: Long?) {
+        selectedFolderId.value = folderId
+    }
+
+    fun setHomeFeedMode(mode: HomeFeedMode) {
+        homeFeedMode.value = mode
+        if (mode == HomeFeedMode.FOLDERS) {
+            selectedFolderId.value = null
+            savedFolderGridScrollIndex = 0
+            savedFolderGridScrollOffset = 0
+            savedFolderListScrollIndex = 0
+            savedFolderListScrollOffset = 0
+        }
+    }
+
+    fun openFolder(folderId: Long) {
+        selectedFolderId.value = folderId
+        homeFeedMode.value = HomeFeedMode.REELS
+    }
+
+    fun backToFolders() {
+        selectedFolderId.value = null
+        homeFeedMode.value = HomeFeedMode.FOLDERS
+        savedFolderGridScrollIndex = 0
+        savedFolderGridScrollOffset = 0
+        savedFolderListScrollIndex = 0
+        savedFolderListScrollOffset = 0
     }
 
     suspend fun ensureContentTagsForExistingReels() {
@@ -111,8 +330,8 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    val selectedTag = MutableStateFlow<String?>(null)
-    val selectedSource = MutableStateFlow<String?>(null)
+    val selectedTag: StateFlow<String?> = selectedTags.map { it.firstOrNull() }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), null)
 
     val selectedReelIdForDetail = MutableStateFlow<Long?>(null)
     fun selectReelForDetail(id: Long?) {
@@ -168,63 +387,123 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
         isAiSearchEnabled.value = !isAiSearchEnabled.value
     }
 
-    // Dynamic AI Search Suggestions derived from reel content and tags
+    // Dynamic AI Search Suggestions derived from folder canonical tags + matching reel content
     val aiSearchSuggestions: StateFlow<List<String>> = combine(
         dao.getAllReels(),
+        folders,
         searchQuery,
+        selectedTags,
         isAiSearchEnabled
-    ) { reels, query, aiEnabled ->
+    ) { reels, currentFolders, query, activeTags, aiEnabled ->
         if (!aiEnabled) {
             emptyList()
         } else {
             val q = query.trim().lowercase()
+            val canonicalSet = FolderDefaults.canonicalTagsAcross(currentFolders)
+                .map { it.lowercase() }
+                .toSet()
             val tagFrequency = mutableMapOf<String, Int>()
 
-            // If user typed something, first prioritize tags from reels matching query
+            // Boost canonical folder tags so clean, recognizable tags stay up front
+            FolderDefaults.canonicalTagsAcross(currentFolders).forEach { tag ->
+                val clean = tag.trim().removePrefix("#")
+                if (clean.isNotBlank()) {
+                    tagFrequency[clean] = (tagFrequency[clean] ?: 0) + 2
+                }
+            }
+
+            // If user typed something, strongly prioritize tags from matching reels
             if (q.isNotEmpty()) {
                 reels.filter { matchingReel ->
                     ReelSearchMatcher.matches(matchingReel, q)
                 }.forEach { matchingReel ->
-                    try {
-                        val tags = Json.decodeFromString<List<String>>(matchingReel.tagsJson)
-                        tags.forEach { tag ->
-                            val formatted = if (tag.startsWith("#")) tag else "#$tag"
-                            tagFrequency[formatted] = (tagFrequency[formatted] ?: 0) + 3 // Higher weight
+                    ReelClassifier.decodeStringList(matchingReel.tagsJson).forEach { tag ->
+                        val clean = tag.trim().removePrefix("#")
+                        if (clean.isNotBlank()) {
+                            val boost = if (clean.lowercase() in canonicalSet) 5 else 2
+                            tagFrequency[clean] = (tagFrequency[clean] ?: 0) + boost
                         }
-                    } catch (_: Exception) {}
+                    }
                 }
             }
 
-            // Also collect tags from all reels
+            // Also count frequency across all reels
             reels.forEach { reel ->
-                try {
-                    val tags = Json.decodeFromString<List<String>>(reel.tagsJson)
-                    tags.forEach { tag ->
-                        val formatted = if (tag.startsWith("#")) tag else "#$tag"
-                        tagFrequency[formatted] = (tagFrequency[formatted] ?: 0) + 1
+                ReelClassifier.decodeStringList(reel.tagsJson).forEach { tag ->
+                    val clean = tag.trim().removePrefix("#")
+                    if (clean.isNotBlank()) {
+                        val weight = if (clean.lowercase() in canonicalSet) 2 else 1
+                        tagFrequency[clean] = (tagFrequency[clean] ?: 0) + weight
                     }
-                } catch (_: Exception) {}
+                }
             }
 
-            if (q.isNotEmpty()) {
+            val candidates = if (q.isNotEmpty()) {
                 val cleanQ = q.removePrefix("#").removePrefix("@")
-                // Sort tags: those containing query first, then by frequency
-                val sorted = tagFrequency.keys.sortedWith(
+                tagFrequency.keys.sortedWith(
                     compareByDescending<String> { it.contains(cleanQ, ignoreCase = true) }
+                        .thenByDescending { it.lowercase() in activeTags.map { t -> t.lowercase() } }
+                        .thenByDescending { it.lowercase() in canonicalSet }
                         .thenByDescending { tagFrequency[it] ?: 0 }
                 )
-                sorted.take(10)
             } else {
-                // Top frequent tags across vault + standard defaults
-                val defaultAi = listOf("#AI", "#Coding", "#Tech", "#Tools", "#Design", "#Productivity")
-                (tagFrequency.entries.sortedByDescending { it.value }.map { it.key } + defaultAi)
-                    .distinct()
-                    .take(10)
+                tagFrequency.entries
+                    .sortedWith(
+                        compareByDescending<Map.Entry<String, Int>> { it.key.lowercase() in canonicalSet }
+                            .thenByDescending { it.value }
+                    )
+                    .map { it.key }
             }
+
+            // Ensure already-selected tags stay visible at the front
+            val ordered = linkedSetOf<String>()
+            activeTags.forEach { ordered.add(it.removePrefix("#")) }
+            candidates.forEach { ordered.add(it) }
+            ordered.take(18).map { "#$it" }
         }
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
-    // Complete, unpaginated vault reels for knowledge drawer and global statistics
+    // Clean tag picker list for non-AI search (prefers folder canonical tags + popular vault tags)
+    val availableSearchTags: StateFlow<List<String>> = combine(
+        dao.getAllReels(),
+        folders,
+        searchQuery,
+        selectedTags
+    ) { reels, currentFolders, query, activeTags ->
+        val canonicalList = FolderDefaults.canonicalTagsAcross(currentFolders)
+        val canonicalLower = canonicalList.map { it.lowercase() }.toSet()
+        val counts = mutableMapOf<String, Int>()
+        reels.forEach { reel ->
+            ReelClassifier.decodeStringList(reel.tagsJson).forEach { tag ->
+                val clean = tag.trim().removePrefix("#")
+                if (clean.isNotBlank()) {
+                    counts[clean] = (counts[clean] ?: 0) + 1
+                }
+            }
+        }
+        val merged = linkedSetOf<String>()
+        activeTags.forEach { merged.add(it.removePrefix("#")) }
+        canonicalList.forEach { merged.add(it) }
+        counts.entries
+            .filter { it.key.lowercase() !in canonicalLower && it.value >= 2 }
+            .sortedByDescending { it.value }
+            .forEach { merged.add(it.key) }
+
+        val cleanQ = query.trim().removePrefix("#").lowercase()
+        val filtered = if (cleanQ.isNotEmpty()) {
+            merged.sortedWith(
+                compareByDescending<String> { it.lowercase() in activeTags.map { t -> t.lowercase() } }
+                    .thenByDescending { it.lowercase().contains(cleanQ) }
+                    .thenByDescending { it.lowercase() in canonicalLower }
+                    .thenByDescending { counts[it] ?: 0 }
+            )
+        } else {
+            merged.toList()
+        }
+        filtered.take(24)
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    // Complete, unpaginated vault reels for knowledge drawer, folder counts, and global statistics
     val allVaultReels: StateFlow<List<ReelEntity>> = dao.getAllReels()
         .stateIn(
             scope = viewModelScope,
@@ -232,22 +511,43 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
             initialValue = emptyList()
         )
 
-    // Comprehensive real-time multi-field search across tags and all reel content text
-    private val rawReelsFlow = combine(allVaultReels, searchQuery) { allReels, query ->
-        if (query.isBlank()) {
-            allReels
-        } else {
-            allReels.filter { reel -> ReelSearchMatcher.matches(reel, query) }
+    val folderReelCounts: StateFlow<Map<Long, Int>> = allVaultReels.map { reels ->
+        reels.mapNotNull { it.folderId }.groupingBy { it }.eachCount()
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyMap())
+
+    // Up to 4 most recent thumbnail URLs per folder for the 2×2 folder card collage
+    val folderPreviewThumbnails: StateFlow<Map<Long, List<String>>> = allVaultReels.map { reels ->
+        val previews = mutableMapOf<Long, MutableList<String>>()
+        for (reel in reels) {
+            val fid = reel.folderId ?: continue
+            val thumb = reel.thumbnailUrl?.takeIf { it.isNotBlank() } ?: continue
+            val list = previews.getOrPut(fid) { mutableListOf() }
+            if (list.size < 4 && thumb !in list) {
+                list.add(thumb)
+            }
         }
-    }
+        previews
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyMap())
 
     // Processed & Filtered Reels Flow
     private val filterConfigFlow = combine(orderBy, sortDirection, groupBy) { order, direction, group ->
         Triple(order, direction, group)
     }
 
-    private val selectionFilterFlow = combine(selectedTag, selectedSource) { tag, source ->
-        Pair(tag, source)
+    private data class SelectionFilters(
+        val tags: Set<String>,
+        val matchMode: TagMatchMode,
+        val folderId: Long?,
+        val source: String?
+    )
+
+    private val selectionFilterFlow = combine(
+        selectedTags,
+        tagMatchMode,
+        selectedFolderId,
+        selectedSource
+    ) { tags, mode, folderId, source ->
+        SelectionFilters(tags = tags, matchMode = mode, folderId = folderId, source = source)
     }
 
     companion object {
@@ -262,11 +562,16 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
     val allMatchingReelIds = MutableStateFlow<List<Long>>(emptyList())
 
     init {
-        // Reset pagination window whenever filters or sorting change
+        // Reset pagination window ONLY when user changes search/filter/sort criteria,
+        // NOT when a background update or edit emits a fresh list of reels.
         viewModelScope.launch {
-            combine(rawReelsFlow, filterConfigFlow, selectionFilterFlow) { _, _, _ -> }
+            combine(searchQuery, filterConfigFlow, selectionFilterFlow) { _, _, _ -> }
                 .collect {
                     visibleItemsCount.value = INITIAL_PAGE_SIZE
+                    savedGridScrollIndex = 0
+                    savedGridScrollOffset = 0
+                    savedListScrollIndex = 0
+                    savedListScrollOffset = 0
                 }
         }
     }
@@ -286,19 +591,29 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     val groupedReels: StateFlow<List<DateGroup>> = combine(
-        rawReelsFlow,
+        allVaultReels,
+        searchQuery,
         filterConfigFlow,
         selectionFilterFlow,
         visibleItemsCount
-    ) { reelsList: List<ReelEntity>, (order, direction, group), (tag, source), visibleCount ->
+    ) { allReels: List<ReelEntity>, query: String, (order, direction, group), filters: SelectionFilters, visibleCount: Int ->
 
-        // Step 1: Filter by tag & source
-        var filtered: List<ReelEntity> = reelsList
-        if (tag != null) {
-            filtered = filtered.filter { it.tagsJson.contains(tag, ignoreCase = true) }
+        // Step 1: Text search + folder + multi-tag + source filtering
+        var filtered: List<ReelEntity> = if (query.isBlank()) {
+            allReels
+        } else {
+            allReels.filter { reel -> ReelSearchMatcher.matches(reel, query) }
         }
-        if (source != null) {
-            filtered = filtered.filter { it.canonicalUrl.contains(source, ignoreCase = true) }
+        if (filters.folderId != null) {
+            filtered = filtered.filter { it.folderId == filters.folderId }
+        }
+        if (filters.tags.isNotEmpty()) {
+            filtered = filtered.filter { reel ->
+                ReelSearchMatcher.matchesTags(reel, filters.tags, filters.matchMode)
+            }
+        }
+        if (filters.source != null) {
+            filtered = filtered.filter { it.canonicalUrl.contains(filters.source, ignoreCase = true) }
         }
 
         // Step 2: Sort
@@ -388,6 +703,36 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
         isSearchActive.value = active
         if (!active) {
             searchQuery.value = ""
+            selectedTags.value = emptySet()
+        }
+    }
+
+    fun clearAllSearchFilters() {
+        searchQuery.value = ""
+        selectedTags.value = emptySet()
+    }
+
+    fun toggleSearchTag(rawTag: String) {
+        val clean = rawTag.trim().removePrefix("#")
+        if (clean.isBlank()) return
+        val current = selectedTags.value
+        val existing = current.firstOrNull { it.equals(clean, ignoreCase = true) }
+        selectedTags.value = if (existing != null) {
+            current - existing
+        } else {
+            current + clean
+        }
+    }
+
+    fun clearSearchTags() {
+        selectedTags.value = emptySet()
+    }
+
+    fun toggleTagMatchMode() {
+        tagMatchMode.value = if (tagMatchMode.value == TagMatchMode.ANY) {
+            TagMatchMode.ALL
+        } else {
+            TagMatchMode.ANY
         }
     }
 
@@ -416,7 +761,11 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun onTagSelected(tag: String?) {
-        selectedTag.value = if (selectedTag.value == tag) null else tag
+        if (tag == null) {
+            selectedTags.value = emptySet()
+        } else {
+            toggleSearchTag(tag)
+        }
     }
 
     fun onSourceSelected(source: String?) {
@@ -515,29 +864,20 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
 
                     android.util.Log.d("ReelLibrary", "Reel ${reel.id} extracted transcript length: ${outcome.text?.length ?: 0}")
 
+                    val currentFolders = folderDao.getAllFoldersSync()
                     // Step 3: Summarize using rich caption + real audio transcript
-                    val summaryResult = summarizer.summarize(cleanCaption, outcome.summaryInput)
+                    val summaryResult = summarizer.summarize(cleanCaption, outcome.summaryInput, currentFolders)
                     val summary = summaryResult.getOrNull()
                     android.util.Log.d("ReelLibrary", "Reel ${reel.id} summary: success=${summaryResult.isSuccess}")
 
                     if (summary != null) {
-                        val rawTags = summary.tags.map { it.trim().removePrefix("#") }.filter { it.isNotBlank() }.toMutableSet()
-                        if (cleanCaption.isNotBlank()) {
-                            val hashRegex = Regex("""#([a-zA-Z0-9_]{2,30})""")
-                            hashRegex.findAll(cleanCaption).forEach { match ->
-                                val tag = match.groupValues[1].trim()
-                                if (tag.isNotBlank() && !tag.equals("reels", ignoreCase = true) && !tag.equals("instagram", ignoreCase = true) && !tag.equals("fyp", ignoreCase = true) && !tag.equals("viral", ignoreCase = true)) {
-                                    rawTags.add(tag)
-                                }
-                            }
-                        }
-                        val baseTags = rawTags.take(8).toList()
+                        val initialTags = summary.tags.map { it.trim().removePrefix("#") }.filter { it.isNotBlank() }
 
                         val candidate = reel.copy(
                             title = summary.title,
                             oneLineSummary = summary.one_line_summary,
                             takeawaysJson = kotlinx.serialization.json.Json.encodeToString(summary.actionable_takeaways),
-                            tagsJson = kotlinx.serialization.json.Json.encodeToString(baseTags),
+                            tagsJson = kotlinx.serialization.json.Json.encodeToString(initialTags),
                             creatorHandle = parsedHandle ?: reel.creatorHandle,
                             caption = cleanCaption.ifBlank { reel.caption },
                             transcript = outcome.text,
@@ -548,12 +888,31 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
                             errorMessage = null,
                             isContentOverride = if (summary.is_content_only) true else null
                         )
-                        val finalTags = if (ReelClassifier.classify(candidate) == ReelCategory.CONTENT) {
-                            ReelClassifier.ensureContentTag(baseTags)
+                        val targetFolderId = if (reel.isFolderManual && reel.folderId != null) {
+                            reel.folderId
                         } else {
-                            baseTags
+                            FolderAutoRouter.resolveFolderId(
+                                reel = candidate,
+                                folders = currentFolders,
+                                suggestedFolderName = summary.suggested_folder
+                            )
                         }
-                        dao.update(candidate.copy(tagsJson = kotlinx.serialization.json.Json.encodeToString(finalTags)))
+                        val normalizedTags = FolderAutoRouter.normalizeTags(
+                            rawTags = initialTags,
+                            folders = currentFolders,
+                            targetFolderId = targetFolderId
+                        )
+                        val finalTags = if (ReelClassifier.classify(candidate) == ReelCategory.CONTENT) {
+                            ReelClassifier.ensureContentTag(normalizedTags)
+                        } else {
+                            normalizedTags
+                        }
+                        dao.update(
+                            candidate.copy(
+                                tagsJson = kotlinx.serialization.json.Json.encodeToString(finalTags),
+                                folderId = targetFolderId
+                            )
+                        )
                     } else {
                         val err = summaryResult.exceptionOrNull()?.message ?: "AI summarization failed"
                         val updated = reel.copy(
@@ -582,6 +941,13 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
     val isRetryingMap = kotlinx.coroutines.flow.MutableStateFlow<Map<Long, Boolean>>(emptyMap())
     val isTranscribingAudioMap = kotlinx.coroutines.flow.MutableStateFlow<Map<Long, Boolean>>(emptyMap())
 
+    val activeProcessingIds: StateFlow<Set<Long>> = combine(
+        isRetryingMap,
+        isTranscribingAudioMap
+    ) { retrying, transcribing ->
+        (retrying.filterValues { it }.keys + transcribing.filterValues { it }.keys)
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptySet())
+
     fun reprocessReel(id: Long) {
         viewModelScope.launch(kotlinx.coroutines.Dispatchers.IO) {
             if (isRetryingMap.value[id] == true) return@launch
@@ -595,11 +961,18 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
                     val transcriber = dispatcher.resolveTranscriptionEngine(currentPrefs)
                     android.util.Log.d("ReelLibrary", "reprocessReel EXECUTING for id=$id, mode=${currentPrefs.engineMode}, summarizer=${summarizer.name}")
 
-                    val extractionRes = com.reel_library.app.worker.InstagramExtractor.extract(
-                        reel.canonicalUrl,
-                        getApplication<android.app.Application>().cacheDir
-                    )
-                    val metadata = extractionRes.getOrNull()
+                    val hasExistingSpoken = Transcripts.hasSpokenTranscript(reel.transcript)
+                    val hasExistingCaption = !reel.caption.isNullOrBlank()
+                    val needWebExtract = !hasExistingSpoken || !hasExistingCaption
+
+                    val metadata = if (needWebExtract) {
+                        com.reel_library.app.worker.InstagramExtractor.extract(
+                            reel.canonicalUrl,
+                            getApplication<android.app.Application>().cacheDir
+                        ).getOrNull()
+                    } else {
+                        null
+                    }
 
                     val cleanCaption = metadata?.caption ?: reel.caption?.let {
                         val unescaped = android.text.Html.fromHtml(it, android.text.Html.FROM_HTML_MODE_LEGACY).toString().trim()
@@ -619,29 +992,25 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
                     val hasBogus = reel.transcript?.contains("Transcription generated on-device via Whisper", ignoreCase = true) == true ||
                                    reel.transcript?.contains("likes", ignoreCase = true) == true ||
                                    reel.transcript?.contains("comments - ", ignoreCase = true) == true
-                    val outcome = transcribeForReprocess(metadata, transcriber, reel.transcript, hasBogus)
+                    // Skip Whisper API call completely when a valid spoken transcript is already saved!
+                    val outcome = if (hasExistingSpoken && !hasBogus) {
+                        TranscriptOutcome.ready(reel.transcript!!.trim())
+                    } else {
+                        transcribeForReprocess(metadata, transcriber, reel.transcript, hasBogus)
+                    }
 
-                    val summaryResult = summarizer.summarize(cleanCaption, outcome.summaryInput)
+                    val currentFolders = folderDao.getAllFoldersSync()
+                    val summaryResult = summarizer.summarize(cleanCaption, outcome.summaryInput, currentFolders)
                     val summary = summaryResult.getOrNull()
 
                     if (summary != null) {
-                        val rawTags = summary.tags.map { it.trim().removePrefix("#") }.filter { it.isNotBlank() }.toMutableSet()
-                        if (cleanCaption.isNotBlank()) {
-                            val hashRegex = Regex("""#([a-zA-Z0-9_]{2,30})""")
-                            hashRegex.findAll(cleanCaption).forEach { match ->
-                                val tag = match.groupValues[1].trim()
-                                if (tag.isNotBlank() && !tag.equals("reels", ignoreCase = true) && !tag.equals("instagram", ignoreCase = true) && !tag.equals("fyp", ignoreCase = true) && !tag.equals("viral", ignoreCase = true)) {
-                                    rawTags.add(tag)
-                                }
-                            }
-                        }
-                        val baseTags = rawTags.take(8).toList()
+                        val initialTags = summary.tags.map { it.trim().removePrefix("#") }.filter { it.isNotBlank() }
 
                         val candidate = reel.copy(
                             title = summary.title,
                             oneLineSummary = summary.one_line_summary,
                             takeawaysJson = kotlinx.serialization.json.Json.encodeToString(summary.actionable_takeaways),
-                            tagsJson = kotlinx.serialization.json.Json.encodeToString(baseTags),
+                            tagsJson = kotlinx.serialization.json.Json.encodeToString(initialTags),
                             creatorHandle = parsedHandle ?: reel.creatorHandle,
                             caption = cleanCaption.ifBlank { reel.caption },
                             transcript = outcome.text,
@@ -652,12 +1021,31 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
                             errorMessage = null,
                             isContentOverride = if (summary.is_content_only) true else null
                         )
-                        val finalTags = if (ReelClassifier.classify(candidate) == ReelCategory.CONTENT) {
-                            ReelClassifier.ensureContentTag(baseTags)
+                        val targetFolderId = if (reel.isFolderManual && reel.folderId != null) {
+                            reel.folderId
                         } else {
-                            baseTags
+                            FolderAutoRouter.resolveFolderId(
+                                reel = candidate,
+                                folders = currentFolders,
+                                suggestedFolderName = summary.suggested_folder
+                            )
                         }
-                        dao.update(candidate.copy(tagsJson = kotlinx.serialization.json.Json.encodeToString(finalTags)))
+                        val normalizedTags = FolderAutoRouter.normalizeTags(
+                            rawTags = initialTags,
+                            folders = currentFolders,
+                            targetFolderId = targetFolderId
+                        )
+                        val finalTags = if (ReelClassifier.classify(candidate) == ReelCategory.CONTENT) {
+                            ReelClassifier.ensureContentTag(normalizedTags)
+                        } else {
+                            normalizedTags
+                        }
+                        dao.update(
+                            candidate.copy(
+                                tagsJson = kotlinx.serialization.json.Json.encodeToString(finalTags),
+                                folderId = targetFolderId
+                            )
+                        )
                     } else {
                         val err = summaryResult.exceptionOrNull()?.message ?: "Processing failed: Summarization returned no data"
                         val failedReel = reel.copy(
@@ -676,7 +1064,7 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
                     }
 
                     // Strict delay between individual reel calls to respect Groq OTPM/RPM limits
-                    kotlinx.coroutines.delay(1500)
+                    kotlinx.coroutines.delay(com.reel_library.app.engine.ApiRateLimiter.DEFAULT_MIN_INTERVAL_MS)
                 } catch (e: Exception) {
                     android.util.Log.e("ReelLibrary", "reprocessReel $id error", e)
                     try {
@@ -719,20 +1107,11 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
                     // Audio transcription succeeded! Now run summarizer with new transcript
                     val summarizer = dispatcher.resolveSummarizationEngine(currentPrefs)
                     val cleanCaption = metadata?.caption ?: reel.caption ?: ""
-                    val summaryResult = summarizer.summarize(cleanCaption, outcome.summaryInput)
+                    val currentFolders = folderDao.getAllFoldersSync()
+                    val summaryResult = summarizer.summarize(cleanCaption, outcome.summaryInput, currentFolders)
                     val summary = summaryResult.getOrNull()
 
-                    val rawTags = (summary?.tags ?: emptyList()).map { it.trim().removePrefix("#") }.filter { it.isNotBlank() }.toMutableSet()
-                    if (cleanCaption.isNotBlank()) {
-                        val hashRegex = Regex("""#([a-zA-Z0-9_]{2,30})""")
-                        hashRegex.findAll(cleanCaption).forEach { match ->
-                            val tag = match.groupValues[1].trim()
-                            if (tag.isNotBlank() && !tag.equals("reels", ignoreCase = true) && !tag.equals("instagram", ignoreCase = true) && !tag.equals("fyp", ignoreCase = true) && !tag.equals("viral", ignoreCase = true)) {
-                                rawTags.add(tag)
-                            }
-                        }
-                    }
-                    val baseTags = rawTags.take(8).toList()
+                    val initialTags = (summary?.tags ?: emptyList()).map { it.trim().removePrefix("#") }.filter { it.isNotBlank() }
 
                     val candidate = reel.copy(
                         transcript = outcome.text,
@@ -742,17 +1121,36 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
                         title = summary?.title ?: reel.title,
                         oneLineSummary = summary?.one_line_summary ?: reel.oneLineSummary,
                         takeawaysJson = if (summary != null) kotlinx.serialization.json.Json.encodeToString(summary.actionable_takeaways) else reel.takeawaysJson,
-                        tagsJson = if (baseTags.isNotEmpty()) kotlinx.serialization.json.Json.encodeToString(baseTags) else reel.tagsJson,
+                        tagsJson = if (initialTags.isNotEmpty()) kotlinx.serialization.json.Json.encodeToString(initialTags) else reel.tagsJson,
                         engineUsed = "${transcriber.name} + ${summarizer.name}",
                         status = IngestionStatus.COMPLETED,
                         errorMessage = null,
                         isContentOverride = if (summary?.is_content_only == true) true else null
                     )
+                    val targetFolderId = if (reel.isFolderManual && reel.folderId != null) {
+                        reel.folderId
+                    } else {
+                        FolderAutoRouter.resolveFolderId(
+                            reel = candidate,
+                            folders = currentFolders,
+                            suggestedFolderName = summary?.suggested_folder
+                        )
+                    }
+                    val normalizedTags = if (initialTags.isNotEmpty()) {
+                        FolderAutoRouter.normalizeTags(initialTags, currentFolders, targetFolderId)
+                    } else {
+                        ReelClassifier.decodeStringList(candidate.tagsJson)
+                    }
                     val syncedTags = ReelClassifier.syncContentTag(
-                        ReelClassifier.decodeStringList(candidate.tagsJson),
+                        normalizedTags,
                         ReelClassifier.classify(candidate) == ReelCategory.CONTENT
                     )
-                    dao.update(candidate.copy(tagsJson = Json.encodeToString(syncedTags)))
+                    dao.update(
+                        candidate.copy(
+                            tagsJson = Json.encodeToString(syncedTags),
+                            folderId = targetFolderId
+                        )
+                    )
                 } else {
                     // Audio still not available; DO NOT run LLM call to save quota.
                     val updated = reel.copy(
@@ -822,7 +1220,18 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
             val isContent = ReelClassifier.classify(updated) == ReelCategory.CONTENT
             val currentTags = ReelClassifier.decodeStringList(updated.tagsJson)
             val syncedTags = ReelClassifier.syncContentTag(currentTags, isContent)
-            dao.update(updated.copy(tagsJson = Json.encodeToString(syncedTags)))
+            val currentFolders = folderDao.getAllFoldersSync()
+            val targetFolderId = if (updated.isFolderManual && updated.folderId != null) {
+                updated.folderId
+            } else {
+                FolderAutoRouter.resolveFolderId(updated, currentFolders)
+            }
+            dao.update(
+                updated.copy(
+                    tagsJson = Json.encodeToString(syncedTags),
+                    folderId = targetFolderId
+                )
+            )
         }
     }
 }

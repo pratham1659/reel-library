@@ -2,6 +2,9 @@ package com.reel_library.app.engine
 
 import android.content.Context
 import com.google.mediapipe.tasks.genai.llminference.LlmInference
+import com.reel_library.app.data.model.FolderDefaults
+import com.reel_library.app.data.model.FolderEntity
+import com.reel_library.app.data.model.ReelClassifier
 import com.reel_library.app.data.model.ReelSummary
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -29,15 +32,16 @@ object SummarizationPrompts {
           "actionable_takeaways": [
             "Detailed, exhaustive bullet point..."
           ],
-          "tags": ["3 to 6 relevant topic tags without #"],
-          "is_content_only": false
+          "tags": ["2 to 5 general, recognizable topic tags without #"],
+          "is_content_only": false,
+          "suggested_folder": "Best matching folder name from the available folders list"
         }
 
         CRITICAL EXTRACTION GUIDELINES:
         1. CONTENT FIDELITY & STRICT GROUNDING:
            - The summary, takeaways, and tags MUST strictly match and reflect the actual facts, claims, tools, and steps present in the transcript and caption data.
            - Do NOT invent, assume, or hallucinate external tools, steps, or claims not present in the content.
-           - If spoken audio transcript is absent or not available, fully extract the knowledge, title, takeaways, and 3-6 topic tags directly from the post caption.
+           - If spoken audio transcript is absent or not available, fully extract the knowledge, title, takeaways, and 2-5 general tags directly from the post caption.
            - Cross-correlate both the spoken transcript and the post caption when both exist. Captions often contain exact commands, links, parameters, or code mentioned in the video.
         2. DETAILED ACTIONABLE TAKEAWAYS (NO SKIMMING):
            - Provide full, granular details in each takeaway point rather than high-level or vague summaries.
@@ -46,13 +50,28 @@ object SummarizationPrompts {
         3. DYNAMIC TAKEAWAY COUNT (DO NOT FORCE 5 POINTS):
            - If the reel has minimal content or only 1 to 3 simple ideas, return ONLY those genuine points (e.g. 2-3 points). Never artificially stretch, pad with filler, or repeat points just to reach an arbitrary count.
            - If the reel contains rich, dense, or multi-step content, extract AS MANY takeaways as are available in the reel (e.g. 5, 7, 10+ points). Never omit or skim any valuable takeaways.
-        4. CONTENT-ONLY DETECTION ("is_content_only"):
+        4. CLEAN GENERAL TAGS & FOLDER ASSIGNMENT:
+           - Assign "suggested_folder" to the single best matching folder name from the provided list (or "Inbox" if unsure).
+           - For "tags", PREFER the general, recognizable tags assigned to the user's folders (avoid niche, unusual, slang, or hashtag-spam tags). Keep tags broad enough to be easy to recognize and filter later.
+           - If "is_content_only" is true, pick a Content-related folder (e.g., "Content & Entertainment") and include "Content" in tags.
+        5. CONTENT-ONLY DETECTION ("is_content_only"):
            - Set "is_content_only": true ONLY when the reel has NO meaningful spoken educational/informative talks AND NO important/informative post caption (for example: purely visual/entertainment/dance/music/aesthetic/meme clips, or captions that are just emojis, hashtags, or filler like "wait for it" / "follow for more").
            - Set "is_content_only": false whenever there are meaningful spoken talks OR an informative caption with useful facts, tips, links, recipes, or takeaways.
-        5. OUTPUT FORMAT:
-           - Return ONLY raw, parseable JSON with the keys: 'title', 'one_line_summary', 'actionable_takeaways', 'tags', and 'is_content_only'.
+        6. OUTPUT FORMAT:
+           - Return ONLY raw, parseable JSON with the keys: 'title', 'one_line_summary', 'actionable_takeaways', 'tags', 'is_content_only', and 'suggested_folder'.
            - No markdown code fences (no ```json), no preamble, and no conversational text.
     """.trimIndent()
+
+    fun buildSystemPrompt(folders: List<FolderEntity>): String {
+        if (folders.isEmpty()) return SYSTEM_PROMPT
+        // Compact catalog keeps per-request input tokens low on free tiers
+        val catalogLines = folders.joinToString("; ") { folder ->
+            val tags = ReelClassifier.decodeStringList(folder.tagsJson).take(4).joinToString(",")
+            val kind = if (folder.isContentFolder) "*" else ""
+            "${folder.name}$kind[$tags]"
+        }
+        return "$SYSTEM_PROMPT\n\nFolders (*=content-only): $catalogLines"
+    }
 }
 
 /**
@@ -61,6 +80,8 @@ object SummarizationPrompts {
 object SummarizationLimits {
     const val MAX_CLOUD_TRANSCRIPT_CHARS = 12_000
     const val MAX_CLOUD_CAPTION_CHARS = 4_000
+    const val OPTIMAL_CLOUD_TRANSCRIPT_CHARS = 6_000
+    const val OPTIMAL_CLOUD_CAPTION_CHARS = 2_000
     const val RETRY_CLOUD_TRANSCRIPT_CHARS = 4_000
     const val RETRY_CLOUD_CAPTION_CHARS = 1_000
     const val MAX_LOCAL_TRANSCRIPT_CHARS = 4_000
@@ -100,6 +121,11 @@ object SummarizationLimits {
 interface SummarizationEngine {
     val name: String
     suspend fun summarize(caption: String?, transcript: String): Result<ReelSummary>
+    suspend fun summarize(
+        caption: String?,
+        transcript: String,
+        folders: List<FolderEntity>
+    ): Result<ReelSummary> = summarize(caption, transcript)
 }
 
 /**
@@ -116,6 +142,13 @@ class GroqSummarizerEngine(
     private val json = Json { ignoreUnknownKeys = true }
 
     override suspend fun summarize(caption: String?, transcript: String): Result<ReelSummary> =
+        summarize(caption, transcript, emptyList())
+
+    override suspend fun summarize(
+        caption: String?,
+        transcript: String,
+        folders: List<FolderEntity>
+    ): Result<ReelSummary> =
         withContext(Dispatchers.IO) {
             try {
                 if (apiKey.isBlank()) {
@@ -129,16 +162,16 @@ class GroqSummarizerEngine(
                 }
                 val cleanTranscript = transcript.trim()
 
-                val systemPrompt = SummarizationPrompts.SYSTEM_PROMPT
+                val systemPrompt = SummarizationPrompts.buildSystemPrompt(folders)
 
-                var currentTranscriptLimit = SummarizationLimits.MAX_CLOUD_TRANSCRIPT_CHARS
-                var currentCaptionLimit = SummarizationLimits.MAX_CLOUD_CAPTION_CHARS
+                var currentTranscriptLimit = SummarizationLimits.OPTIMAL_CLOUD_TRANSCRIPT_CHARS
+                var currentCaptionLimit = SummarizationLimits.OPTIMAL_CLOUD_CAPTION_CHARS
 
                 // Exclusively use Qwen model (free-tier compatible; never fallback/switch to Llama models)
                 val model = "qwen/qwen3.8-27b"
                 var lastError: Exception? = null
 
-                val maxAttempts = 2
+                val maxAttempts = 3
                 for (attempt in 1..maxAttempts) {
                     val userContent = SummarizationLimits.buildUserContent(
                         transcript = cleanTranscript,
@@ -154,7 +187,7 @@ class GroqSummarizerEngine(
                             {"role": "system", "content": ${Json.encodeToString(kotlinx.serialization.serializer(), systemPrompt)}},
                             {"role": "user", "content": ${Json.encodeToString(kotlinx.serialization.serializer(), userContent)}}
                           ],
-                          "max_tokens": 1500,
+                          "max_tokens": 1200,
                           "temperature": 0.2,
                           "response_format": {"type": "json_object"}
                         }
@@ -168,54 +201,73 @@ class GroqSummarizerEngine(
                         .build()
 
                     val startTime = try { android.os.SystemClock.elapsedRealtime() } catch (_: Throwable) { System.currentTimeMillis() }
+                    var retryDelayMs: Long? = null
+                    var stopRetrying = false
                     try {
-                        client.newCall(request).execute().use { response ->
-                            val latency = (try { android.os.SystemClock.elapsedRealtime() } catch (_: Throwable) { System.currentTimeMillis() }) - startTime
-                            val respStr = response.body?.string() ?: ""
-                            if (response.isSuccessful) {
-                                val rootObj = json.decodeFromString<JsonObject>(respStr)
-                                try {
-                                    val usage = rootObj["usage"] as? JsonObject
-                                    val promptTokens = usage?.get("prompt_tokens")?.jsonPrimitive?.longOrNull ?: 0L
-                                    val completionTokens = usage?.get("completion_tokens")?.jsonPrimitive?.longOrNull ?: 0L
-                                    if (promptTokens > 0 || completionTokens > 0) {
-                                        onTokensUsed?.invoke(promptTokens, completionTokens, latency, "Groq LPU ~ Qwen")
+                        ApiRateLimiter.withPacing {
+                            client.newCall(request).execute().use { response ->
+                                val latency = (try { android.os.SystemClock.elapsedRealtime() } catch (_: Throwable) { System.currentTimeMillis() }) - startTime
+                                val respStr = response.body?.string() ?: ""
+                                if (response.isSuccessful) {
+                                    val rootObj = json.decodeFromString<JsonObject>(respStr)
+                                    try {
+                                        val usage = rootObj["usage"] as? JsonObject
+                                        val promptTokens = usage?.get("prompt_tokens")?.jsonPrimitive?.longOrNull ?: 0L
+                                        val completionTokens = usage?.get("completion_tokens")?.jsonPrimitive?.longOrNull ?: 0L
+                                        if (promptTokens > 0 || completionTokens > 0) {
+                                            onTokensUsed?.invoke(promptTokens, completionTokens, latency, "Groq LPU ~ Qwen")
+                                        }
+                                    } catch (e: Exception) {
+                                        // Non-fatal telemetry parsing
                                     }
-                                } catch (e: Exception) {
-                                    // Non-fatal telemetry parsing
-                                }
 
-                                val contentStr = rootObj["choices"]
-                                    ?.let { it as? kotlinx.serialization.json.JsonArray }
-                                    ?.firstOrNull()
-                                    ?.let { it as? JsonObject }
-                                    ?.get("message")
-                                    ?.let { it as? JsonObject }
-                                    ?.get("content")
-                                    ?.let { it as? JsonPrimitive }
-                                    ?.content
+                                    val contentStr = rootObj["choices"]
+                                        ?.let { it as? kotlinx.serialization.json.JsonArray }
+                                        ?.firstOrNull()
+                                        ?.let { it as? JsonObject }
+                                        ?.get("message")
+                                        ?.let { it as? JsonObject }
+                                        ?.get("content")
+                                        ?.let { it as? JsonPrimitive }
+                                        ?.content
 
-                                if (!contentStr.isNullOrBlank()) {
-                                    val cleanedJson = contentStr.trim()
-                                        .removePrefix("```json")
-                                        .removePrefix("```")
-                                        .removeSuffix("```")
-                                        .trim()
-                                    val summary = json.decodeFromString<ReelSummary>(cleanedJson)
-                                    return@withContext Result.success(summary)
+                                    if (!contentStr.isNullOrBlank()) {
+                                        val cleanedJson = contentStr.trim()
+                                            .removePrefix("```json")
+                                            .removePrefix("```")
+                                            .removeSuffix("```")
+                                            .trim()
+                                        val summary = json.decodeFromString<ReelSummary>(cleanedJson)
+                                        return@withPacing Result.success(summary)
+                                    }
+                                } else {
+                                    val isLimit = ApiRateLimiter.isRateLimit(response.code, respStr)
+                                    if (isLimit && ApiRateLimiter.isDailyQuotaExhausted(respStr)) {
+                                        lastError = Exception("Daily API limit reached for Groq ($model) (${response.code}): $respStr")
+                                        stopRetrying = true
+                                    } else if (isLimit || (response.code == 400 && respStr.contains("context_length_exceeded", ignoreCase = true))) {
+                                        currentTranscriptLimit = SummarizationLimits.RETRY_CLOUD_TRANSCRIPT_CHARS
+                                        currentCaptionLimit = SummarizationLimits.RETRY_CLOUD_CAPTION_CHARS
+                                        retryDelayMs = if (isLimit) {
+                                            ApiRateLimiter.parseRetryDelayMs(response.header("Retry-After"), respStr, attempt)
+                                        } else {
+                                            500L
+                                        }
+                                        lastError = Exception("Groq ($model) failed (${response.code}): $respStr")
+                                    } else {
+                                        lastError = Exception("Groq ($model) failed (${response.code}): $respStr")
+                                        stopRetrying = true
+                                    }
                                 }
-                            } else {
-                                // If rate limit (429) or context length error occurred, automatically truncate and backoff
-                                if (response.code == 429 || (response.code == 400 && respStr.contains("context_length_exceeded", ignoreCase = true))) {
-                                    currentTranscriptLimit = SummarizationLimits.RETRY_CLOUD_TRANSCRIPT_CHARS
-                                    currentCaptionLimit = SummarizationLimits.RETRY_CLOUD_CAPTION_CHARS
-                                    kotlinx.coroutines.delay(2000)
-                                }
-                                lastError = Exception("Groq ($model) failed (${response.code}): $respStr")
+                                null
                             }
-                        }
+                        }?.let { return@withContext it }
                     } catch (e: Exception) {
                         lastError = e
+                    }
+                    if (stopRetrying) break
+                    if (retryDelayMs != null && attempt < maxAttempts) {
+                        kotlinx.coroutines.delay(retryDelayMs!!)
                     }
                 }
 
@@ -241,6 +293,13 @@ class OpenAISummarizerEngine(
     private val json = Json { ignoreUnknownKeys = true }
 
     override suspend fun summarize(caption: String?, transcript: String): Result<ReelSummary> =
+        summarize(caption, transcript, emptyList())
+
+    override suspend fun summarize(
+        caption: String?,
+        transcript: String,
+        folders: List<FolderEntity>
+    ): Result<ReelSummary> =
         withContext(Dispatchers.IO) {
             try {
                 if (apiKey.isBlank()) {
@@ -250,10 +309,10 @@ class OpenAISummarizerEngine(
                 val cleanCaption = android.text.Html.fromHtml(caption ?: "", android.text.Html.FROM_HTML_MODE_LEGACY).toString().trim()
                 val cleanTranscript = transcript.trim()
 
-                val systemPrompt = SummarizationPrompts.SYSTEM_PROMPT
+                val systemPrompt = SummarizationPrompts.buildSystemPrompt(folders)
 
-                var currentTranscriptLimit = SummarizationLimits.MAX_CLOUD_TRANSCRIPT_CHARS
-                var currentCaptionLimit = SummarizationLimits.MAX_CLOUD_CAPTION_CHARS
+                var currentTranscriptLimit = SummarizationLimits.OPTIMAL_CLOUD_TRANSCRIPT_CHARS
+                var currentCaptionLimit = SummarizationLimits.OPTIMAL_CLOUD_CAPTION_CHARS
 
                 var lastError: Exception? = null
 
@@ -324,7 +383,11 @@ class OpenAISummarizerEngine(
                                     return@withContext Result.success(summary)
                                 }
                             } else {
-                                if (response.code == 400 && respStr.contains("context_length_exceeded", ignoreCase = true)) {
+                                if (ApiRateLimiter.isRateLimit(response.code, respStr) && !ApiRateLimiter.isDailyQuotaExhausted(respStr)) {
+                                    currentTranscriptLimit = SummarizationLimits.RETRY_CLOUD_TRANSCRIPT_CHARS
+                                    currentCaptionLimit = SummarizationLimits.RETRY_CLOUD_CAPTION_CHARS
+                                    kotlinx.coroutines.delay(ApiRateLimiter.parseRetryDelayMs(response.header("Retry-After"), respStr, 1))
+                                } else if (response.code == 400 && respStr.contains("context_length_exceeded", ignoreCase = true)) {
                                     currentTranscriptLimit = SummarizationLimits.RETRY_CLOUD_TRANSCRIPT_CHARS
                                     currentCaptionLimit = SummarizationLimits.RETRY_CLOUD_CAPTION_CHARS
                                 }
@@ -357,6 +420,13 @@ class AnthropicClaudeSummarizerEngine(
     private val json = Json { ignoreUnknownKeys = true }
 
     override suspend fun summarize(caption: String?, transcript: String): Result<ReelSummary> =
+        summarize(caption, transcript, emptyList())
+
+    override suspend fun summarize(
+        caption: String?,
+        transcript: String,
+        folders: List<FolderEntity>
+    ): Result<ReelSummary> =
         withContext(Dispatchers.IO) {
             try {
                 if (apiKey.isBlank()) {
@@ -366,10 +436,10 @@ class AnthropicClaudeSummarizerEngine(
                 val cleanCaption = android.text.Html.fromHtml(caption ?: "", android.text.Html.FROM_HTML_MODE_LEGACY).toString().trim()
                 val cleanTranscript = transcript.trim()
 
-                val systemPrompt = SummarizationPrompts.SYSTEM_PROMPT
+                val systemPrompt = SummarizationPrompts.buildSystemPrompt(folders)
 
-                var currentTranscriptLimit = SummarizationLimits.MAX_CLOUD_TRANSCRIPT_CHARS
-                var currentCaptionLimit = SummarizationLimits.MAX_CLOUD_CAPTION_CHARS
+                var currentTranscriptLimit = SummarizationLimits.OPTIMAL_CLOUD_TRANSCRIPT_CHARS
+                var currentCaptionLimit = SummarizationLimits.OPTIMAL_CLOUD_CAPTION_CHARS
 
                 var lastError: Exception? = null
 
@@ -435,7 +505,11 @@ class AnthropicClaudeSummarizerEngine(
                                     return@withContext Result.success(summary)
                                 }
                             } else {
-                                if (response.code == 400 && respStr.contains("prompt is too long", ignoreCase = true)) {
+                                if (ApiRateLimiter.isRateLimit(response.code, respStr) && !ApiRateLimiter.isDailyQuotaExhausted(respStr)) {
+                                    currentTranscriptLimit = SummarizationLimits.RETRY_CLOUD_TRANSCRIPT_CHARS
+                                    currentCaptionLimit = SummarizationLimits.RETRY_CLOUD_CAPTION_CHARS
+                                    kotlinx.coroutines.delay(ApiRateLimiter.parseRetryDelayMs(response.header("Retry-After"), respStr, 1))
+                                } else if (response.code == 400 && respStr.contains("prompt is too long", ignoreCase = true)) {
                                     currentTranscriptLimit = SummarizationLimits.RETRY_CLOUD_TRANSCRIPT_CHARS
                                     currentCaptionLimit = SummarizationLimits.RETRY_CLOUD_CAPTION_CHARS
                                 }
