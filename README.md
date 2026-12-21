@@ -33,7 +33,7 @@ sha256sum ReelLibrary-release-v1.2.8.apk
 
 **Official Release v1.2.8 SHA-256 Hash**:
 ```text
-c60fd84d38c0bd678d2c7e8d0c142f163da1c4e3619f09d45aa109de2720e1c6  ReelLibrary-release-v1.2.8.apk
+54ae1600fed966fa85c2680f25724c749cd4b85f633ef3a633606aed29b92691  ReelLibrary-release-v1.2.8.apk
 ```
 
 Every GitHub release also includes an attached `SHA256SUMS.txt` file so you can verify integrity automatically:

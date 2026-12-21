@@ -35,7 +35,8 @@ private data class GroqTranscriptionResponse(
 class GroqWhisperEngine(
     private val apiKey: String,
     private val client: OkHttpClient = OkHttpClient(),
-    private val onAudioTranscribed: ((audioSeconds: Long, wordsTranscribed: Long, latencyMs: Long) -> Unit)? = null
+    private val onAudioTranscribed: ((audioSeconds: Long, wordsTranscribed: Long, latencyMs: Long) -> Unit)? = null,
+    private val onRateLimitUpdated: ((GroqRateLimitInfo) -> Unit)? = null
 ) : TranscriptionEngine {
 
     companion object {
@@ -96,6 +97,11 @@ class GroqWhisperEngine(
                 val outcome = ApiRateLimiter.withPacing {
                     client.newCall(request).execute().use { response ->
                         val latency = System.currentTimeMillis() - startTime
+                        ApiRateLimiter.parseGroqRateLimitHeaders(
+                            limitRequests = response.header("x-ratelimit-limit-requests"),
+                            remainingRequests = response.header("x-ratelimit-remaining-requests"),
+                            resetRequests = response.header("x-ratelimit-reset-requests")
+                        )?.let { onRateLimitUpdated?.invoke(it) }
                         if (!response.isSuccessful) {
                             val errorBody = response.body?.string() ?: "Unknown error"
                             val retryAfter = response.header("Retry-After")

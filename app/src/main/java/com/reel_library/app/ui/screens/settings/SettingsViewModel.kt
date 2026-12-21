@@ -955,6 +955,13 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
 
                         httpClient.newCall(req).execute().use { res ->
                             val latency = SystemClock.elapsedRealtime() - qwenStart
+                            com.reel_library.app.engine.ApiRateLimiter.parseGroqRateLimitHeaders(
+                                limitRequests = res.header("x-ratelimit-limit-requests"),
+                                remainingRequests = res.header("x-ratelimit-remaining-requests"),
+                                resetRequests = res.header("x-ratelimit-reset-requests")
+                            )?.let { info ->
+                                repository.recordGroqRateLimit(isWhisper = false, info = info)
+                            }
                             val bodyStr = res.body?.string() ?: ""
                             val code = res.code
                             val statusMsg = if (res.message.isNotBlank()) "$code ${res.message}" else if (res.isSuccessful) "$code OK" else "HTTP $code"

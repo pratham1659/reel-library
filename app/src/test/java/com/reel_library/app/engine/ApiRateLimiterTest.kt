@@ -98,4 +98,82 @@ class ApiRateLimiterTest {
         assertTrue(res.isSuccess)
         assertEquals("transcribed text", res.getOrNull())
     }
+
+    @Test
+    fun parseGroqRateLimitHeaders_parsesValidAndRejectsEmpty() {
+        val parsed = ApiRateLimiter.parseGroqRateLimitHeaders(
+            limitRequests = "1000",
+            remainingRequests = "987",
+            resetRequests = "12m34s"
+        )
+        assertEquals(1000, parsed?.limitRequestsPerDay)
+        assertEquals(987, parsed?.remainingRequestsPerDay)
+        assertEquals("12m34s", parsed?.resetIn)
+
+        val zeroRemaining = ApiRateLimiter.parseGroqRateLimitHeaders(
+            limitRequests = "2000",
+            remainingRequests = "0",
+            resetRequests = "3h"
+        )
+        assertEquals(0, zeroRemaining?.remainingRequestsPerDay)
+
+        val missing = ApiRateLimiter.parseGroqRateLimitHeaders(null, "", "10s")
+        assertEquals(null, missing)
+
+        val invalid = ApiRateLimiter.parseGroqRateLimitHeaders("0", "-1", null)
+        assertEquals(null, invalid)
+    }
+
+    @Test
+    fun evaluateGroqUsageWarning_triggersAt50And90AndRespectsAck() {
+        // Below 50% -> no warning
+        assertEquals(
+            null,
+            ApiRateLimiter.evaluateGroqUsageWarning(
+                whisperLimit = 1000, whisperRemaining = 501,
+                qwenLimit = 1000, qwenRemaining = 800,
+                ack50Today = false, ack90Today = false
+            )
+        )
+
+        // Exactly 50% -> 50% warning
+        val warn50 = ApiRateLimiter.evaluateGroqUsageWarning(
+            whisperLimit = 1000, whisperRemaining = 500,
+            qwenLimit = 1000, qwenRemaining = 900,
+            ack50Today = false, ack90Today = false
+        )
+        assertEquals(50, warn50?.thresholdPercent)
+        assertEquals("Whisper (Audio)", warn50?.modelLabel)
+        assertEquals(500, warn50?.usedCalls)
+
+        // 50% acknowledged -> no warning until 90%
+        assertEquals(
+            null,
+            ApiRateLimiter.evaluateGroqUsageWarning(
+                whisperLimit = 1000, whisperRemaining = 200,
+                qwenLimit = 1000, qwenRemaining = 900,
+                ack50Today = true, ack90Today = false
+            )
+        )
+
+        // 90% on Qwen -> 90% warning even if 50% was already acknowledged
+        val warn90 = ApiRateLimiter.evaluateGroqUsageWarning(
+            whisperLimit = 1000, whisperRemaining = 700,
+            qwenLimit = 1000, qwenRemaining = 100,
+            ack50Today = true, ack90Today = false
+        )
+        assertEquals(90, warn90?.thresholdPercent)
+        assertEquals("Qwen (Summary)", warn90?.modelLabel)
+        assertEquals(900, warn90?.usedCalls)
+
+        // 90% acknowledged -> suppressed
+        assertEquals(
+            null,
+            ApiRateLimiter.evaluateGroqUsageWarning(
+                whisperLimit = 1000, whisperRemaining = 0,
+                qwenLimit = 1000, qwenRemaining = 50,
+                ack50Today = true, ack90Today = true
+            )
+        )
+    }
 }

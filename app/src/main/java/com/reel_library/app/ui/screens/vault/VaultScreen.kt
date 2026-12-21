@@ -232,6 +232,21 @@ fun VaultScreen(
     val activeProcessingIds by viewModel.activeProcessingIds.collectAsState()
 
     val preferences by viewModel.preferences.collectAsState()
+    val todayDateString by viewModel.todayDateString.collectAsState()
+    val todayGroqUsage by viewModel.todayGroqUsage.collectAsState()
+    val lifecycleOwner = androidx.lifecycle.compose.LocalLifecycleOwner.current
+    androidx.compose.runtime.DisposableEffect(lifecycleOwner) {
+        val observer = androidx.lifecycle.LifecycleEventObserver { _, event ->
+            if (event == androidx.lifecycle.Lifecycle.Event.ON_RESUME) {
+                viewModel.refreshTodayDate()
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+    var showGroqUsageDialog by remember { mutableStateOf(false) }
+    var dismissedWarningThreshold by remember { mutableStateOf<Int?>(null) }
+    var isGroqCounterScrollVisible by remember { mutableStateOf(false) }
     val isDarkTheme = preferences.themeMode != "OBSIDIAN_LIGHT"
     val colors = getNeumorphicColors(isDarkTheme)
     val isApiKeyConfigured = preferences.groqApiKey.isNotBlank() ||
@@ -887,7 +902,44 @@ fun VaultScreen(
 
                 Spacer(modifier = Modifier.height(10.dp))
 
+                // Unified horizontal swipe navigation across Folders <-> Reels <-> Individual Folders
+                val homeSwipeThresholdPx = with(LocalDensity.current) { 70.dp.toPx() }
+                val homeSwipeModifier = if (!isSelectionMode && !hasActiveSearchFilter) {
+                    Modifier.pointerInput(showingFoldersView, activeFolder?.id, folders) {
+                        var totalDrag = 0f
+                        detectHorizontalDragGestures(
+                            onDragStart = { totalDrag = 0f },
+                            onDragCancel = { totalDrag = 0f },
+                            onHorizontalDrag = { _, dragAmount -> totalDrag += dragAmount },
+                            onDragEnd = {
+                                if (totalDrag <= -homeSwipeThresholdPx) {
+                                    // Swipe Right -> Left
+                                    when {
+                                        showingFoldersView -> viewModel.setHomeFeedMode(HomeFeedMode.REELS)
+                                        activeFolder != null -> viewModel.backToFolders()
+                                        activeFolder == null && folders.isNotEmpty() -> viewModel.openFolder(folders.first().id)
+                                    }
+                                } else if (totalDrag >= homeSwipeThresholdPx) {
+                                    // Swipe Left -> Right
+                                    when {
+                                        activeFolder != null && folders.size > 1 -> {
+                                            val idx = folders.indexOfFirst { it.id == activeFolder.id }.coerceAtLeast(0)
+                                            val prevIdx = (idx - 1 + folders.size) % folders.size
+                                            viewModel.openFolder(folders[prevIdx].id)
+                                        }
+                                        !showingFoldersView -> viewModel.backToFolders()
+                                    }
+                                }
+                                totalDrag = 0f
+                            }
+                        )
+                    }
+                } else {
+                    Modifier
+                }
+
                 // FOLDERS VIEW OR REEL FEED OR EMPTY STATE
+                Column(modifier = Modifier.fillMaxSize().then(homeSwipeModifier)) {
                 if (showingFoldersView) {
                     val folderGridState = rememberLazyGridState(
                         initialFirstVisibleItemIndex = viewModel.savedFolderGridScrollIndex,
@@ -916,6 +968,14 @@ fun VaultScreen(
                             viewModel.savedFolderListScrollOffset = folderListState.firstVisibleItemScrollOffset
                         }
                     }
+
+                    TrackScrollDirectionForGroqPill(
+                        gridState = folderGridState,
+                        listState = folderListState,
+                        viewMode = viewMode,
+                        key = "folders",
+                        onVisibilityChange = { isGroqCounterScrollVisible = it }
+                    )
 
                     Row(
                         modifier = Modifier
@@ -1004,37 +1064,13 @@ fun VaultScreen(
                         }
                     }
                 } else if (groupedReels.isEmpty() || groupedReels.all { it.reels.isEmpty() }) {
-                    val emptySwipeThresholdPx = with(LocalDensity.current) { 80.dp.toPx() }
-                    val emptyFolderIdx = remember(folders, activeFolder?.id) {
-                        if (activeFolder == null) -1 else folders.indexOfFirst { it.id == activeFolder.id }
-                    }
-                    val emptySwipeMod = if (activeFolder != null && folders.size > 1 && !hasActiveSearchFilter) {
-                        Modifier.pointerInput(activeFolder.id, folders) {
-                            var totalDrag = 0f
-                            detectHorizontalDragGestures(
-                                onDragStart = { totalDrag = 0f },
-                                onDragCancel = { totalDrag = 0f },
-                                onHorizontalDrag = { _, dragAmount -> totalDrag += dragAmount },
-                                onDragEnd = {
-                                    if (totalDrag <= -emptySwipeThresholdPx) {
-                                        val nextIdx = (emptyFolderIdx + 1) % folders.size
-                                        viewModel.openFolder(folders[nextIdx].id)
-                                    } else if (totalDrag >= emptySwipeThresholdPx) {
-                                        val prevIdx = (emptyFolderIdx - 1 + folders.size) % folders.size
-                                        viewModel.openFolder(folders[prevIdx].id)
-                                    }
-                                    totalDrag = 0f
-                                }
-                            )
-                        }
-                    } else {
-                        Modifier
+                    LaunchedEffect(activeFolder?.id, hasActiveSearchFilter) {
+                        isGroqCounterScrollVisible = true
                     }
                     if (hasActiveSearchFilter || activeFolder != null) {
                         Box(
                             modifier = Modifier
                                 .fillMaxSize()
-                                .then(emptySwipeMod)
                                 .padding(top = 40.dp),
                             contentAlignment = Alignment.TopCenter
                         ) {
@@ -1109,6 +1145,14 @@ fun VaultScreen(
                         }
                     }
 
+                    TrackScrollDirectionForGroqPill(
+                        gridState = gridState,
+                        listState = listState,
+                        viewMode = viewMode,
+                        key = activeFolder?.id ?: "all_reels",
+                        onVisibilityChange = { isGroqCounterScrollVisible = it }
+                    )
+
                     val groupStartIndices = remember(nonEmptyGroups) {
                         val starts = IntArray(nonEmptyGroups.size)
                         var cursor = 0
@@ -1180,37 +1224,7 @@ fun VaultScreen(
                         Spacer(modifier = Modifier.height(6.dp))
                     }
 
-                    // Horizontal swipe between folders when viewing a folder (no conflict with sidebar drawer)
-                    val swipeThresholdPx = with(LocalDensity.current) { 80.dp.toPx() }
-                    val currentFolderIndex = remember(folders, activeFolder?.id) {
-                        if (activeFolder == null) -1 else folders.indexOfFirst { it.id == activeFolder.id }
-                    }
-                    val folderSwipeModifier = if (activeFolder != null && folders.size > 1 && !isSelectionMode) {
-                        Modifier.pointerInput(activeFolder.id, folders) {
-                            var totalDrag = 0f
-                            detectHorizontalDragGestures(
-                                onDragStart = { totalDrag = 0f },
-                                onDragCancel = { totalDrag = 0f },
-                                onHorizontalDrag = { _, dragAmount ->
-                                    totalDrag += dragAmount
-                                },
-                                onDragEnd = {
-                                    if (totalDrag <= -swipeThresholdPx) {
-                                        val nextIdx = (currentFolderIndex + 1) % folders.size
-                                        viewModel.openFolder(folders[nextIdx].id)
-                                    } else if (totalDrag >= swipeThresholdPx) {
-                                        val prevIdx = (currentFolderIndex - 1 + folders.size) % folders.size
-                                        viewModel.openFolder(folders[prevIdx].id)
-                                    }
-                                    totalDrag = 0f
-                                }
-                            )
-                        }
-                    } else {
-                        Modifier
-                    }
-
-                    Box(modifier = Modifier.fillMaxSize().then(folderSwipeModifier)) {
+                    Box(modifier = Modifier.fillMaxSize()) {
                     when (viewMode) {
                             ViewMode.GRID -> {
                                 LazyVerticalGrid(
@@ -1416,7 +1430,83 @@ fun VaultScreen(
                     }
                     }
                 }
+                }
             }
+        }
+
+        // 50% / 90% DAILY GROQ QUOTA WARNING DIALOG (Shown once per day after user marks accepted)
+        val liveWhisperLimit = if (preferences.groqWhisperRpdDate == todayDateString) preferences.groqWhisperRpdLimit else null
+        val liveWhisperRemaining = if (preferences.groqWhisperRpdDate == todayDateString) preferences.groqWhisperRpdRemaining else null
+        val liveQwenLimit = if (preferences.groqQwenRpdDate == todayDateString) preferences.groqQwenRpdLimit else null
+        val liveQwenRemaining = if (preferences.groqQwenRpdDate == todayDateString) preferences.groqQwenRpdRemaining else null
+        val activeGroqWarning = remember(
+            liveWhisperLimit,
+            liveWhisperRemaining,
+            liveQwenLimit,
+            liveQwenRemaining,
+            preferences.groqWarning50AckDate,
+            preferences.groqWarning90AckDate,
+            todayDateString
+        ) {
+            com.reel_library.app.engine.ApiRateLimiter.evaluateGroqUsageWarning(
+                whisperLimit = liveWhisperLimit,
+                whisperRemaining = liveWhisperRemaining,
+                qwenLimit = liveQwenLimit,
+                qwenRemaining = liveQwenRemaining,
+                ack50Today = preferences.groqWarning50AckDate == todayDateString,
+                ack90Today = preferences.groqWarning90AckDate == todayDateString
+            )
+        }
+        if (
+            selectedReelIdForDetail == null &&
+            !showGroqUsageDialog &&
+            activeGroqWarning != null &&
+            dismissedWarningThreshold != activeGroqWarning.thresholdPercent
+        ) {
+            GroqQuotaWarningDialog(
+                warning = activeGroqWarning,
+                colors = colors,
+                isDarkTheme = isDarkTheme,
+                onAccept = {
+                    viewModel.acknowledgeGroqUsageWarning(activeGroqWarning.thresholdPercent)
+                    dismissedWarningThreshold = activeGroqWarning.thresholdPercent
+                },
+                onDismissLater = {
+                    dismissedWarningThreshold = activeGroqWarning.thresholdPercent
+                }
+            )
+        }
+
+        // FLOATING API CALL COUNTER PILL IN BOTTOM LEFT CORNER (Today's Groq API calls)
+        val canShowGroqCounter = selectedReelIdForDetail == null &&
+            !isSearchActive &&
+            !isSelectionMode &&
+            (preferences.selectedProvider == com.reel_library.app.data.repository.AIProvider.GROQ ||
+                preferences.groqApiKey.isNotBlank() ||
+                todayGroqUsage.totalCalls > 0)
+        AnimatedVisibility(
+            visible = canShowGroqCounter && isGroqCounterScrollVisible,
+            enter = fadeIn(tween(180)) + androidx.compose.animation.slideInVertically(tween(200)) { it / 2 },
+            exit = fadeOut(tween(150)) + androidx.compose.animation.slideOutVertically(tween(180)) { it / 2 },
+            modifier = Modifier
+                .align(Alignment.BottomStart)
+                .navigationBarsPadding()
+                .padding(start = 20.dp, bottom = 37.dp)
+        ) {
+            val whisperRemaining = if (preferences.groqWhisperRpdDate == todayDateString) preferences.groqWhisperRpdRemaining else null
+            val whisperLimit = if (preferences.groqWhisperRpdDate == todayDateString) preferences.groqWhisperRpdLimit else null
+            val qwenRemaining = if (preferences.groqQwenRpdDate == todayDateString) preferences.groqQwenRpdRemaining else null
+            val qwenLimit = if (preferences.groqQwenRpdDate == todayDateString) preferences.groqQwenRpdLimit else null
+            GroqApiCallCounterPill(
+                totalCallsToday = todayGroqUsage.totalCalls,
+                whisperRemaining = whisperRemaining,
+                whisperLimit = whisperLimit,
+                qwenRemaining = qwenRemaining,
+                qwenLimit = qwenLimit,
+                isDarkTheme = isDarkTheme,
+                colors = colors,
+                onClick = { showGroqUsageDialog = true }
+            )
         }
 
         // FLOATING ADD REEL BUTTON IN BOTTOM RIGHT CORNER (Apple Glass Style)
@@ -1428,6 +1518,26 @@ fun VaultScreen(
                     .align(Alignment.BottomEnd)
                     .navigationBarsPadding()
                     .padding(end = 20.dp, bottom = 26.dp)
+            )
+        }
+
+        if (showGroqUsageDialog) {
+            GroqDailyUsageDialog(
+                dateString = todayDateString,
+                usage = todayGroqUsage,
+                whisperLimit = if (preferences.groqWhisperRpdDate == todayDateString) preferences.groqWhisperRpdLimit else null,
+                whisperRemaining = if (preferences.groqWhisperRpdDate == todayDateString) preferences.groqWhisperRpdRemaining else null,
+                whisperResetIn = if (preferences.groqWhisperRpdDate == todayDateString) preferences.groqWhisperRpdReset else "",
+                qwenLimit = if (preferences.groqQwenRpdDate == todayDateString) preferences.groqQwenRpdLimit else null,
+                qwenRemaining = if (preferences.groqQwenRpdDate == todayDateString) preferences.groqQwenRpdRemaining else null,
+                qwenResetIn = if (preferences.groqQwenRpdDate == todayDateString) preferences.groqQwenRpdReset else "",
+                colors = colors,
+                isDarkTheme = isDarkTheme,
+                onOpenModelsSettings = {
+                    showGroqUsageDialog = false
+                    onOpenModelsSettings()
+                },
+                onDismiss = { showGroqUsageDialog = false }
             )
         }
 
@@ -1800,6 +1910,489 @@ fun AppleGlassAddButton(
             modifier = Modifier.size(24.dp)
         )
     }
+}
+
+@Composable
+private fun GroqApiCallCounterPill(
+    totalCallsToday: Int,
+    whisperRemaining: Int?,
+    whisperLimit: Int?,
+    qwenRemaining: Int?,
+    qwenLimit: Int?,
+    isDarkTheme: Boolean,
+    colors: NeumorphicColors,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val lowestRatio = listOfNotNull(
+        if (whisperLimit != null && whisperLimit > 0 && whisperRemaining != null) whisperRemaining.toFloat() / whisperLimit else null,
+        if (qwenLimit != null && qwenLimit > 0 && qwenRemaining != null) qwenRemaining.toFloat() / qwenLimit else null
+    ).minOrNull()
+    val dotColor = when {
+        lowestRatio != null && lowestRatio <= 0f -> StatusError
+        lowestRatio != null && lowestRatio <= 0.25f -> WarningYellow
+        else -> StatusReady
+    }
+    val callLabel = if (totalCallsToday == 1) "1 today" else "$totalCallsToday today"
+
+    val bgBrush = if (isDarkTheme) {
+        Brush.verticalGradient(listOf(Color(0xFF262938), Color(0xFF13151F)))
+    } else {
+        Brush.verticalGradient(listOf(Color.White, Color(0xFFF3F4F8)))
+    }
+    val borderBrush = if (isDarkTheme) {
+        Brush.verticalGradient(listOf(Color(0xFF4A516B), Color(0xFF252938)))
+    } else {
+        Brush.verticalGradient(listOf(colors.border, colors.border.copy(alpha = 0.7f)))
+    }
+
+    Row(
+        modifier = modifier
+            .height(30.dp)
+            .shadow(
+                elevation = if (isDarkTheme) 8.dp else 5.dp,
+                shape = RoundedCornerShape(15.dp),
+                ambientColor = Color.Black.copy(alpha = if (isDarkTheme) 0.45f else 0.14f),
+                spotColor = Color.Black.copy(alpha = if (isDarkTheme) 0.6f else 0.18f)
+            )
+            .clip(RoundedCornerShape(15.dp))
+            .background(bgBrush)
+            .border(width = 0.9.dp, brush = borderBrush, shape = RoundedCornerShape(15.dp))
+            .clickable(onClick = onClick)
+            .padding(horizontal = 10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(5.dp)
+    ) {
+        Box(
+            modifier = Modifier
+                .size(5.5.dp)
+                .clip(CircleShape)
+                .background(dotColor)
+        )
+        Text(
+            text = "Groq",
+            fontSize = 10.5.sp,
+            fontWeight = FontWeight.Medium,
+            color = colors.textMuted,
+            maxLines = 1,
+            softWrap = false
+        )
+        Text(
+            text = "•",
+            fontSize = 10.sp,
+            color = colors.textMuted.copy(alpha = 0.6f)
+        )
+        Text(
+            text = callLabel,
+            fontSize = 10.5.sp,
+            fontWeight = FontWeight.SemiBold,
+            color = if (isDarkTheme) Color.White else colors.textPrimary,
+            maxLines = 1,
+            softWrap = false
+        )
+    }
+}
+
+@Composable
+private fun TrackScrollDirectionForGroqPill(
+    gridState: androidx.compose.foundation.lazy.grid.LazyGridState,
+    listState: androidx.compose.foundation.lazy.LazyListState,
+    viewMode: ViewMode,
+    key: Any?,
+    onVisibilityChange: (Boolean) -> Unit
+) {
+    LaunchedEffect(gridState, listState, viewMode, key) {
+        var prevIndex = if (viewMode == ViewMode.GRID) gridState.firstVisibleItemIndex else listState.firstVisibleItemIndex
+        var prevOffset = if (viewMode == ViewMode.GRID) gridState.firstVisibleItemScrollOffset else listState.firstVisibleItemScrollOffset
+        onVisibilityChange(false)
+
+        androidx.compose.runtime.snapshotFlow {
+            if (viewMode == ViewMode.GRID) {
+                Triple(gridState.firstVisibleItemIndex, gridState.firstVisibleItemScrollOffset, !gridState.canScrollForward)
+            } else {
+                Triple(listState.firstVisibleItemIndex, listState.firstVisibleItemScrollOffset, !listState.canScrollForward)
+            }
+        }.collect { (index, offset, atBottom) ->
+            when {
+                atBottom -> onVisibilityChange(true)
+                index > prevIndex || (index == prevIndex && offset > prevOffset) -> onVisibilityChange(true)
+                index < prevIndex || (index == prevIndex && offset < prevOffset) -> onVisibilityChange(false)
+                index == 0 && offset == 0 -> onVisibilityChange(false)
+            }
+            prevIndex = index
+            prevOffset = offset
+        }
+    }
+}
+
+@Composable
+private fun GroqDailyUsageDialog(
+    dateString: String,
+    usage: com.reel_library.app.data.model.DailyGroqUsage,
+    whisperLimit: Int?,
+    whisperRemaining: Int?,
+    whisperResetIn: String,
+    qwenLimit: Int?,
+    qwenRemaining: Int?,
+    qwenResetIn: String,
+    colors: NeumorphicColors,
+    isDarkTheme: Boolean,
+    onOpenModelsSettings: () -> Unit,
+    onDismiss: () -> Unit
+) {
+    val formattedTokens = remember(usage.totalTokens) {
+        String.format(java.util.Locale.US, "%,d", usage.totalTokens)
+    }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = if (isDarkTheme) Color(0xFF1A1C26) else colors.surface,
+        shape = RoundedCornerShape(20.dp),
+        title = {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(9.dp)
+                            .clip(CircleShape)
+                            .background(StatusReady)
+                    )
+                    Text(
+                        text = "Groq API Calls Today",
+                        color = colors.textPrimary,
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 17.sp
+                    )
+                }
+                Text(
+                    text = dateString,
+                    color = colors.textMuted,
+                    fontSize = 11.5.sp,
+                    fontWeight = FontWeight.Medium
+                )
+            }
+        },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                Surface(
+                    shape = RoundedCornerShape(14.dp),
+                    color = colors.pillBg,
+                    border = BorderStroke(0.8.dp, colors.border.copy(alpha = 0.7f)),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 14.dp, vertical = 12.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column {
+                            Text(
+                                text = "Total Calls",
+                                fontSize = 11.5.sp,
+                                color = colors.textMuted
+                            )
+                            Text(
+                                text = "${usage.totalCalls}",
+                                fontSize = 26.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = colors.textPrimary
+                            )
+                        }
+                        Column(horizontalAlignment = Alignment.End) {
+                            Text(
+                                text = "Tokens Logged",
+                                fontSize = 11.5.sp,
+                                color = colors.textMuted
+                            )
+                            Text(
+                                text = formattedTokens,
+                                fontSize = 16.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = CyanAccent
+                            )
+                        }
+                    }
+                }
+
+                GroqModelUsageRow(
+                    title = "Whisper (Audio)",
+                    modelId = "whisper-large-v3-turbo",
+                    callsToday = usage.whisperCalls,
+                    limit = whisperLimit,
+                    remaining = whisperRemaining,
+                    resetIn = whisperResetIn,
+                    colors = colors
+                )
+
+                GroqModelUsageRow(
+                    title = "Qwen (Summary)",
+                    modelId = "qwen/qwen3.8-27b",
+                    callsToday = usage.qwenCalls,
+                    limit = qwenLimit,
+                    remaining = qwenRemaining,
+                    resetIn = qwenResetIn,
+                    colors = colors
+                )
+
+                Text(
+                    text = "Counts reset automatically every day at midnight. Live remaining/limit values come directly from Groq response headers once a request runs. Each reel typically uses 2 calls (1 Whisper + 1 Qwen).",
+                    fontSize = 11.sp,
+                    lineHeight = 15.sp,
+                    color = colors.textMuted
+                )
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = onDismiss) {
+                Text("Close", color = colors.textPrimary, fontWeight = FontWeight.SemiBold)
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onOpenModelsSettings) {
+                Text("API Settings", color = CyanAccent, fontWeight = FontWeight.Medium)
+            }
+        }
+    )
+}
+
+@Composable
+private fun GroqModelUsageRow(
+    title: String,
+    modelId: String,
+    callsToday: Int,
+    limit: Int?,
+    remaining: Int?,
+    resetIn: String,
+    colors: NeumorphicColors
+) {
+    Surface(
+        shape = RoundedCornerShape(12.dp),
+        color = colors.pillBg.copy(alpha = 0.7f),
+        border = BorderStroke(0.6.dp, colors.border.copy(alpha = 0.6f)),
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Column(
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+            verticalArrangement = Arrangement.spacedBy(5.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = title,
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = colors.textPrimary
+                    )
+                    Text(
+                        text = modelId,
+                        fontSize = 10.5.sp,
+                        color = colors.textMuted,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+                Text(
+                    text = if (callsToday == 1) "1 call" else "$callsToday calls",
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = colors.textPrimary
+                )
+            }
+
+            if (limit != null && remaining != null && limit > 0) {
+                val usedFraction = ((limit - remaining).toFloat() / limit.toFloat()).coerceIn(0f, 1f)
+                val barColor = when {
+                    remaining <= 0 -> StatusError
+                    remaining.toFloat() / limit.toFloat() <= 0.25f -> WarningYellow
+                    else -> CyanAccent
+                }
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(5.dp)
+                        .clip(RoundedCornerShape(3.dp))
+                        .background(colors.border.copy(alpha = 0.4f))
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth(usedFraction)
+                            .fillMaxHeight()
+                            .clip(RoundedCornerShape(3.dp))
+                            .background(barColor)
+                    )
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Text(
+                        text = "$remaining / $limit remaining",
+                        fontSize = 10.5.sp,
+                        color = colors.textSecondary
+                    )
+                    if (resetIn.isNotBlank()) {
+                        Text(
+                            text = "Resets in $resetIn",
+                            fontSize = 10.5.sp,
+                            color = colors.textMuted
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun GroqQuotaWarningDialog(
+    warning: com.reel_library.app.engine.GroqUsageWarning,
+    colors: NeumorphicColors,
+    isDarkTheme: Boolean,
+    onAccept: () -> Unit,
+    onDismissLater: () -> Unit
+) {
+    val isCritical = warning.thresholdPercent >= 90
+    val accentColor = if (isCritical) StatusError else WarningYellow
+    var isMarkedAccepted by remember(warning.thresholdPercent) { mutableStateOf(false) }
+
+    AlertDialog(
+        onDismissRequest = onDismissLater,
+        containerColor = if (isDarkTheme) Color(0xFF1A1C26) else colors.surface,
+        shape = RoundedCornerShape(20.dp),
+        title = {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Icon(
+                    imageVector = Icons.Default.Warning,
+                    contentDescription = null,
+                    tint = accentColor,
+                    modifier = Modifier.size(22.dp)
+                )
+                Text(
+                    text = "${warning.thresholdPercent}% Daily Groq Limit Used",
+                    color = colors.textPrimary,
+                    fontWeight = FontWeight.Bold,
+                    fontSize = 16.5.sp
+                )
+            }
+        },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                Text(
+                    text = if (isCritical) {
+                        "You've used ${warning.usedPercent}% of today's daily quota for ${warning.modelLabel}. New reels may hit HTTP 429 rate limits until the daily reset."
+                    } else {
+                        "You've reached half of today's daily quota (${warning.usedPercent}%) for ${warning.modelLabel}. Keep an eye on your usage for the rest of the day."
+                    },
+                    fontSize = 13.sp,
+                    lineHeight = 19.sp,
+                    color = colors.textSecondary
+                )
+
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = accentColor.copy(alpha = 0.10f),
+                    border = BorderStroke(0.8.dp, accentColor.copy(alpha = 0.45f)),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Text(
+                                text = warning.modelLabel,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = colors.textPrimary
+                            )
+                            Text(
+                                text = "${warning.usedCalls} / ${warning.limitCalls}",
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = accentColor
+                            )
+                        }
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(6.dp)
+                                .clip(RoundedCornerShape(3.dp))
+                                .background(colors.border.copy(alpha = 0.4f))
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth((warning.usedPercent / 100f).coerceIn(0f, 1f))
+                                    .fillMaxHeight()
+                                    .clip(RoundedCornerShape(3.dp))
+                                    .background(accentColor)
+                            )
+                        }
+                        Text(
+                            text = "${warning.remainingCalls} calls remaining today",
+                            fontSize = 11.sp,
+                            color = colors.textMuted
+                        )
+                    }
+                }
+
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(10.dp))
+                        .clickable { isMarkedAccepted = !isMarkedAccepted }
+                        .padding(vertical = 2.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    androidx.compose.material3.Checkbox(
+                        checked = isMarkedAccepted,
+                        onCheckedChange = { isMarkedAccepted = it }
+                    )
+                    Text(
+                        text = "Mark as accepted (don't show this ${warning.thresholdPercent}% warning again today)",
+                        fontSize = 12.sp,
+                        lineHeight = 16.sp,
+                        color = colors.textPrimary
+                    )
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(
+                onClick = onAccept,
+                enabled = isMarkedAccepted
+            ) {
+                Text(
+                    text = "Accept",
+                    color = if (isMarkedAccepted) accentColor else colors.textMuted,
+                    fontWeight = FontWeight.Bold
+                )
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismissLater) {
+                Text("Later", color = colors.textSecondary)
+            }
+        }
+    )
 }
 
 @Composable

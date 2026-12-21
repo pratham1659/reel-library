@@ -4,6 +4,7 @@ import androidx.room.Dao
 import androidx.room.Insert
 import androidx.room.OnConflictStrategy
 import androidx.room.Query
+import com.reel_library.app.data.model.DailyGroqUsage
 import com.reel_library.app.data.model.TokenPeriodAggregate
 import com.reel_library.app.data.model.TokenUsageEntity
 import kotlinx.coroutines.flow.Flow
@@ -60,6 +61,23 @@ interface TokenUsageDao {
 
     @Query("DELETE FROM token_usage_logs")
     suspend fun clearAll()
+
+    @Query(
+        """
+        SELECT 
+            COUNT(*) AS totalCalls,
+            COALESCE(SUM(CASE WHEN provider LIKE '%Whisper%' THEN 1 ELSE 0 END), 0) AS whisperCalls,
+            COALESCE(SUM(CASE WHEN provider LIKE '%Whisper%' THEN 0 ELSE 1 END), 0) AS qwenCalls,
+            COALESCE(SUM(totalTokens), 0) AS totalTokens,
+            COALESCE(SUM(promptTokens), 0) AS promptTokens,
+            COALESCE(SUM(completionTokens), 0) AS completionTokens
+        FROM token_usage_logs
+        WHERE engineType = 'CLOUD'
+          AND provider LIKE '%Groq%'
+          AND dateString = :dateString
+        """
+    )
+    fun getGroqUsageForDate(dateString: String): Flow<DailyGroqUsage>
 
     @Query(
         """
