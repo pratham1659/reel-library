@@ -95,4 +95,12 @@ object Transcripts {
         val spoken = transcript?.trim().orEmpty()
         return spoken.isNotEmpty() && !spoken.equals("Not available", ignoreCase = true)
     }
+
+    fun isCopyrightIssue(note: String?): Boolean {
+        val clean = note?.trim().orEmpty()
+        if (clean.isEmpty()) return false
+        return clean.contains("copyright", ignoreCase = true) ||
+            clean.contains("licensed music", ignoreCase = true) ||
+            clean.contains("licensed track", ignoreCase = true)
+    }
 }
