@@ -13,14 +13,14 @@ class ApiRateLimiterTest {
 
     @Test
     fun parseRetryDelay_prefersRetryAfterHeader() {
-        val delayMs = ApiRateLimiter.parseRetryDelayMs("12", "try again in 3s", attempt = 1)
-        assertEquals(12_000L, delayMs)
+        val delayMs = ApiRateLimiter.parseRetryDelayMs("5", "try again in 3s", attempt = 1)
+        assertEquals(5_000L, delayMs)
     }
 
     @Test
     fun parseRetryDelay_parsesGroqSecondsAndMinutesMessage() {
-        val secDelay = ApiRateLimiter.parseRetryDelayMs(null, "Rate limit reached. Please try again in 8.5s.", attempt = 1)
-        assertEquals(9_000L, secDelay)
+        val secDelay = ApiRateLimiter.parseRetryDelayMs(null, "Rate limit reached. Please try again in 4.5s.", attempt = 1)
+        assertEquals(5_000L, secDelay)
 
         val msDelay = ApiRateLimiter.parseRetryDelayMs(null, "Please try again in 400ms.", attempt = 1)
         assertEquals(ApiRateLimiter.MIN_RETRY_DELAY_MS, msDelay)
@@ -71,6 +71,15 @@ class ApiRateLimiterTest {
         val res2 = FallbackSummarizerEngine(authFailPrimary, listOf(backup)).summarize("cap", "tx")
         assertTrue(res2.isFailure)
         assertEquals(1, backupCalls)
+    }
+
+    @Test
+    fun isTransientNetworkError_detectsDnsTimeoutAndConnectFailures() {
+        assertTrue(ApiRateLimiter.isTransientNetworkError(java.net.UnknownHostException("www.instagram.com")))
+        assertTrue(ApiRateLimiter.isTransientNetworkError(java.net.SocketTimeoutException("timeout")))
+        assertTrue(ApiRateLimiter.isTransientNetworkMessage("""Unable to resolve host "www.instagram.com": No address associated with hostname"""))
+        assertTrue(ApiRateLimiter.isTransientNetworkMessage("Failed to connect to api.groq.com"))
+        assertFalse(ApiRateLimiter.isTransientNetworkMessage("Invalid API key (401)"))
     }
 
     @Test

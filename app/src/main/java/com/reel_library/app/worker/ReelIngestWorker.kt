@@ -5,8 +5,16 @@ import android.app.NotificationManager
 import android.content.Context
 import android.os.Build
 import androidx.core.app.NotificationCompat
+import androidx.work.BackoffPolicy
+import androidx.work.Constraints
 import androidx.work.CoroutineWorker
+import androidx.work.ExistingWorkPolicy
+import androidx.work.NetworkType
+import androidx.work.OneTimeWorkRequestBuilder
+import androidx.work.WorkManager
 import androidx.work.WorkerParameters
+import androidx.work.workDataOf
+import java.util.concurrent.TimeUnit
 import com.reel_library.app.data.local.AppDatabase
 import com.reel_library.app.data.model.FolderAutoRouter
 import com.reel_library.app.data.model.FolderDefaults
@@ -48,8 +56,15 @@ class ReelIngestWorker(
             dao.updateStatus(reelId, IngestionStatus.EXTRACTING)
 
             val extractionResult = InstagramExtractor.extract(canonicalUrl, applicationContext.cacheDir)
-            val metadata = extractionResult.getOrNull()
-                ?: return handleError(reelId, "Failed to extract Instagram metadata: ${extractionResult.exceptionOrNull()?.message}")
+            val metadata = extractionResult.getOrNull() ?: run {
+                val extractErr = extractionResult.exceptionOrNull()
+                if (extractErr is kotlinx.coroutines.CancellationException) throw extractErr
+                if (ApiRateLimiter.isTransientNetworkError(extractErr) && runAttemptCount < MAX_NETWORK_RETRIES) {
+                    dao.updateStatus(reelId, IngestionStatus.QUEUED, "Waiting for internet — retrying automatically.")
+                    return Result.retry()
+                }
+                return handleError(reelId, "Failed to extract Instagram metadata: ${extractErr?.message}")
+            }
 
             // Step 2: Update status to TRANSCRIBING
             dao.updateStatus(reelId, IngestionStatus.TRANSCRIBING)
@@ -152,7 +167,14 @@ class ReelIngestWorker(
             val summaryResult = summarizationEngine.summarize(cleanCaption, transcript, availableFolders)
 
             val summary = summaryResult.getOrElse { originalErr ->
+                if (originalErr is kotlinx.coroutines.CancellationException) throw originalErr
                 val errMsg = originalErr.message ?: "Unknown summarization error"
+                if (errMsg.contains("Job was cancelled", ignoreCase = true) ||
+                    (ApiRateLimiter.isTransientNetworkError(originalErr) && runAttemptCount < MAX_NETWORK_RETRIES)
+                ) {
+                    dao.updateStatus(reelId, IngestionStatus.QUEUED, "Connection interrupted — retrying automatically.")
+                    return Result.retry()
+                }
                 if (ApiRateLimiter.isRateLimitMessage(errMsg)) {
                     val isDaily = ApiRateLimiter.isDailyQuotaExhausted(errMsg)
                     if (!isDaily && runAttemptCount < 2) {
@@ -236,7 +258,14 @@ class ReelIngestWorker(
             postCompletionNotification(summary.title, summary.one_line_summary)
 
             return Result.success()
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            // Never mark a reel FAILED when WorkManager preempts/restarts/cancels the coroutine.
+            throw e
         } catch (e: Exception) {
+            if (ApiRateLimiter.isTransientNetworkError(e) && runAttemptCount < MAX_NETWORK_RETRIES) {
+                dao.updateStatus(reelId, IngestionStatus.QUEUED, "Waiting for internet — retrying automatically.")
+                return Result.retry()
+            }
             return handleError(reelId, e.message ?: "Unknown ingestion error")
         }
     }
@@ -299,5 +328,39 @@ class ReelIngestWorker(
     companion object {
         const val KEY_REEL_ID = "key_reel_id"
         const val KEY_CANONICAL_URL = "key_canonical_url"
+        const val MAX_NETWORK_RETRIES = 5
+
+        /**
+         * Enqueues a ReelIngestWorker that waits for active internet connectivity and
+         * uses exponential backoff so brief DNS/offline glitches don't permanently fail shares.
+         */
+        fun enqueue(
+            context: Context,
+            reelId: Long,
+            canonicalUrl: String,
+            shortcode: String,
+            replaceExisting: Boolean = true
+        ) {
+            val constraints = Constraints.Builder()
+                .setRequiredNetworkType(NetworkType.CONNECTED)
+                .build()
+
+            val workRequest = OneTimeWorkRequestBuilder<ReelIngestWorker>()
+                .setConstraints(constraints)
+                .setBackoffCriteria(BackoffPolicy.EXPONENTIAL, 30, TimeUnit.SECONDS)
+                .setInputData(
+                    workDataOf(
+                        KEY_REEL_ID to reelId,
+                        KEY_CANONICAL_URL to canonicalUrl
+                    )
+                )
+                .build()
+
+            WorkManager.getInstance(context.applicationContext).enqueueUniqueWork(
+                "ingest_$shortcode",
+                if (replaceExisting) ExistingWorkPolicy.REPLACE else ExistingWorkPolicy.KEEP,
+                workRequest
+            )
+        }
     }
 }

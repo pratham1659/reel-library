@@ -262,16 +262,20 @@ class GroqSummarizerEngine(
                                 null
                             }
                         }?.let { return@withContext it }
+                    } catch (e: kotlinx.coroutines.CancellationException) {
+                        throw e
                     } catch (e: Exception) {
                         lastError = e
                     }
                     if (stopRetrying) break
                     if (retryDelayMs != null && attempt < maxAttempts) {
-                        kotlinx.coroutines.delay(retryDelayMs!!)
+                        kotlinx.coroutines.delay(retryDelayMs)
                     }
                 }
 
                 Result.failure(lastError ?: Exception("Groq ($model) failed."))
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
             } catch (e: Exception) {
                 Result.failure(e)
             }
@@ -394,12 +398,16 @@ class OpenAISummarizerEngine(
                                 lastError = Exception("$name ($model) failed (${response.code}): $respStr")
                             }
                         }
+                    } catch (e: kotlinx.coroutines.CancellationException) {
+                        throw e
                     } catch (e: Exception) {
                         lastError = e
                     }
                 }
 
                 Result.failure(lastError ?: Exception("All $name models failed."))
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
             } catch (e: Exception) {
                 Result.failure(e)
             }
@@ -516,12 +524,16 @@ class AnthropicClaudeSummarizerEngine(
                                 lastError = Exception("Claude ($model) failed (${response.code}): $respStr")
                             }
                         }
+                    } catch (e: kotlinx.coroutines.CancellationException) {
+                        throw e
                     } catch (e: Exception) {
                         lastError = e
                     }
                 }
 
                 Result.failure(lastError ?: Exception("All Claude models failed."))
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
             } catch (e: Exception) {
                 Result.failure(e)
             }

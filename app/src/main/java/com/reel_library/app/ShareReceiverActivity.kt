@@ -92,20 +92,12 @@ class ShareReceiverActivity : ComponentActivity() {
                 existing.id
             }
 
-            // Enqueue background processing via WorkManager
-            val workRequest = OneTimeWorkRequestBuilder<ReelIngestWorker>()
-                .setInputData(
-                    workDataOf(
-                        ReelIngestWorker.KEY_REEL_ID to reelId,
-                        ReelIngestWorker.KEY_CANONICAL_URL to parsed.canonicalUrl
-                    )
-                )
-                .build()
-
-            WorkManager.getInstance(applicationContext).enqueueUniqueWork(
-                "ingest_${parsed.shortcode}",
-                ExistingWorkPolicy.REPLACE,
-                workRequest
+            // Enqueue background processing via WorkManager (waits for active network + retries cleanly)
+            ReelIngestWorker.enqueue(
+                context = applicationContext,
+                reelId = reelId,
+                canonicalUrl = parsed.canonicalUrl,
+                shortcode = parsed.shortcode
             )
 
 
